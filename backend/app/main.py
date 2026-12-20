@@ -9,6 +9,10 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import Response
 
 from app.config import get_settings
 from app.engine.scanner import get_engine
@@ -52,6 +56,18 @@ app = FastAPI(
     redoc_url="/redoc" if _docs else None,
     openapi_url="/openapi.json" if _docs else None,
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+class HashedAssetCacheMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response = await call_next(request)
+        if request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
+app.add_middleware(HashedAssetCacheMiddleware)
 if settings.cors_origin_list:
     app.add_middleware(
         CORSMiddleware,
@@ -68,7 +84,7 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 async def health():
     engine = get_engine()
     store = get_store()
-    snapshot = await engine.ensure_fresh(wait_seconds=6.0)
+    snapshot = await engine.serve_cached()
     status = snapshot.data_status.value if hasattr(snapshot.data_status, "value") else str(snapshot.data_status)
     return {
         "ok": True,
@@ -87,7 +103,7 @@ async def health():
 @app.get("/api/dashboard")
 @app.get("/api/snapshot")
 async def dashboard():
-    return await get_engine().ensure_fresh()
+    return await get_engine().serve_cached()
 
 
 @app.get("/api/signals")
@@ -101,7 +117,7 @@ async def signals(category: Optional[str] = Query(default=None)):
 
 @app.get("/api/options/{underlying}")
 async def options(underlying: str):
-    snapshot = await get_engine().ensure_fresh()
+    snapshot = await get_engine().serve_cached()
     key = underlying.upper()
     if key == "SENSEX":
         return snapshot.sensex_options
@@ -110,13 +126,13 @@ async def options(underlying: str):
 
 @app.get("/api/news")
 async def news():
-    snapshot = await get_engine().ensure_fresh()
+    snapshot = await get_engine().serve_cached()
     return {"events": snapshot.events}
 
 
 @app.get("/api/plan")
 async def trading_plan():
-    snapshot = await get_engine().ensure_fresh()
+    snapshot = await get_engine().serve_cached()
     return snapshot.trading_plan
 
 
@@ -129,7 +145,7 @@ async def generate_plan(_: None = Depends(require_viewer), __: None = Depends(li
 @app.post("/api/plan/alert")
 async def alert_plan(_: None = Depends(require_viewer), __: None = Depends(limit_expensive)):
     engine = get_engine()
-    snapshot = await engine.ensure_fresh()
+    snapshot = await engine.serve_cached()
     plan = snapshot.trading_plan
     sent = await engine.alerter.dispatch_trading_plan(plan)
     note = await engine.notifications.notify_plan(plan)

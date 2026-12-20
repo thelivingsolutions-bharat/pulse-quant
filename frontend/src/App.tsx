@@ -64,41 +64,63 @@ export default function App() {
       });
     };
 
+    let socket: WebSocket | null = null;
+    let connectTimer = 0;
+    let poll = 0;
+    const applySnapshot = (snapshot: DashboardSnapshot) => {
+      setData((current) => {
+        if (
+          current &&
+          current.generated_at === snapshot.generated_at &&
+          current.data_reason === snapshot.data_reason &&
+          current.unread_count === snapshot.unread_count
+        ) {
+          return current;
+        }
+        return snapshot;
+      });
+      setError(null);
+      if (snapshot.data_status === "eod") startLiveUpdates("eod");
+    };
+    const startLiveUpdates = (status: string) => {
+      window.clearInterval(poll);
+      socket?.close();
+      socket = null;
+      setConnected(false);
+      if (status === "eod") {
+        poll = window.setInterval(() => {
+          fetchDashboard().then(applySnapshot).catch(() => undefined);
+        }, 5 * 60 * 1000);
+        return;
+      }
+      connectTimer = window.setTimeout(() => {
+        socket = new WebSocket(liveSocketUrl());
+        socket.onopen = () => setConnected(true);
+        socket.onclose = () => setConnected(false);
+        socket.onerror = () => setConnected(false);
+        socket.onmessage = (event) => {
+          try {
+            applySnapshot(JSON.parse(event.data) as DashboardSnapshot);
+          } catch {
+            setError("Malformed live snapshot");
+          }
+        };
+      }, 50);
+      poll = window.setInterval(() => {
+        fetchDashboard().then(applySnapshot).catch(() => undefined);
+      }, 15000);
+    };
+
     fetchDashboard()
       .then((snapshot) => {
         if (!cancelled) {
-          setData(snapshot);
-          setError(null);
+          applySnapshot(snapshot);
+          startLiveUpdates(snapshot.data_status);
         }
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message);
       });
-
-    let socket: WebSocket | null = null;
-    const connectTimer = window.setTimeout(() => {
-      socket = new WebSocket(liveSocketUrl());
-      socket.onopen = () => setConnected(true);
-      socket.onclose = () => setConnected(false);
-      socket.onerror = () => setConnected(false);
-      socket.onmessage = (event) => {
-        try {
-          setData(JSON.parse(event.data) as DashboardSnapshot);
-          setError(null);
-        } catch {
-          setError("Malformed live snapshot");
-        }
-      };
-    }, 50);
-
-    const poll = window.setInterval(() => {
-      fetchDashboard()
-        .then((snapshot) => {
-          setData(snapshot);
-          setError(null);
-        })
-        .catch(() => undefined);
-    }, 3000);
 
     const notePoll = window.setInterval(() => {
       fetchNotifications()
@@ -106,7 +128,7 @@ export default function App() {
           if (!cancelled) ingest(payload.notifications, payload.unread_count);
         })
         .catch(() => undefined);
-    }, 4000);
+    }, 30000);
 
     fetchNotifications()
       .then((payload) => {

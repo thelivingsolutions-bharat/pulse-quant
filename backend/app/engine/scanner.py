@@ -42,6 +42,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 WAITING_FOR_UPSTOX = "Waiting for Upstox; showing demo until live data arrives"
 FETCHING_UPSTOX = "Fetching live Upstox quotes…"
 SCAN_BUDGET_SECONDS = 40.0
+EOD_CACHE_SECONDS = 20 * 60
 STRIP_SYMBOLS = ["NIFTY", "SENSEX", "BANKNIFTY", "INDIAVIX", "CRUDEOIL"]
 SNAPSHOT_CACHE_PATHS = (
     Path("/tmp/pulse-quant-last-real-snapshot.json"),
@@ -98,6 +99,8 @@ class ScanEngine:
         if self.latest is None:
             return True
         age = (datetime.now(timezone.utc) - self.latest.generated_at).total_seconds()
+        if self.latest.data_status == DataStatus.EOD and self._has_real_prices():
+            return age >= EOD_CACHE_SECONDS
         return age >= max(5, self.settings.scan_interval_seconds)
 
     def last_attempt_ist(self) -> Optional[str]:
@@ -216,6 +219,30 @@ class ScanEngine:
                         row.change_pct = quote.change_pct
         self._fast_ready.set()
         self._ready.set()
+
+    def kick_refresh(self) -> None:
+        if self._scan_task is None or self._scan_task.done():
+            self._scan_task = asyncio.create_task(self._bounded_scan())
+
+    async def serve_cached(self) -> DashboardSnapshot:
+        """Return the latest snapshot immediately and refresh in the background."""
+        if self.latest is None:
+            if self.settings.use_live_market_data:
+                self.latest = self.loading_snapshot()
+            else:
+                try:
+                    await asyncio.wait_for(self._ready.wait(), timeout=0.2)
+                except asyncio.TimeoutError:
+                    pass
+                if self.latest is None:
+                    await self.publish_demo_placeholder()
+        if self.settings.use_live_market_data and (
+            not self._has_real_prices() or self.snapshot_is_stale() or self.snapshot_waiting()
+        ):
+            self.kick_refresh()
+        if self.latest is None:
+            return self.loading_snapshot()
+        return self.latest
 
     async def ensure_fresh(self, force: bool = False, wait_seconds: float = 8.0) -> DashboardSnapshot:
         if self.settings.use_live_market_data:
@@ -547,7 +574,8 @@ class ScanEngine:
                 logger.exception("Demo placeholder scan failed")
         while self._running:
             await self._bounded_scan()
-            await asyncio.sleep(self.settings.scan_interval_seconds)
+            closed = self.latest is not None and self.latest.data_status == DataStatus.EOD and self._has_real_prices()
+            await asyncio.sleep(EOD_CACHE_SECONDS if closed else self.settings.scan_interval_seconds)
 
     def stop(self) -> None:
         self._running = False

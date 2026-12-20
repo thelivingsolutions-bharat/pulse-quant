@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { fmt, fmtPct, signedClass } from "../format";
 import type { MarketRegime, MarketStripItem } from "../types";
 
@@ -7,7 +8,7 @@ interface Props {
   detail: string;
 }
 
-export function MarketStrip({ items, regime, detail }: Props) {
+export const MarketStrip = memo(function MarketStrip({ items, regime, detail }: Props) {
   return (
     <section className="strip">
       {items.map((item) => (
@@ -27,4 +28,4 @@ export function MarketStrip({ items, regime, detail }: Props) {
       </article>
     </section>
   );
-}
+});

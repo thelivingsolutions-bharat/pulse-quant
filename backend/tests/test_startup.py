@@ -47,6 +47,11 @@ def test_startup_with_upstox_key_does_not_block(live_key_client):
     assert "invalid-test-key" not in str(snapshot)
     health = client.get("/api/health").json()
     assert health["upstox_configured"] is True
+    for _ in range(20):
+        if health.get("last_attempt_ist"):
+            break
+        time.sleep(0.2)
+        health = client.get("/api/health").json()
     assert health["last_attempt_ist"]
     assert "Waiting for Upstox" not in (health.get("data_reason") or "")
     assert "invalid-test-key" not in str(health)

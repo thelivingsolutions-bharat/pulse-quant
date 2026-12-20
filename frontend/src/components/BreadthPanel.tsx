@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { fmt, fmtPct, signedClass } from "../format";
 import type { BreadthSnapshot, SectorSnapshot } from "../types";
 
@@ -6,7 +7,7 @@ interface Props {
   sectors: SectorSnapshot[];
 }
 
-export function BreadthPanel({ breadth, sectors }: Props) {
+export const BreadthPanel = memo(function BreadthPanel({ breadth, sectors }: Props) {
   const total = Math.max(1, breadth.advances + breadth.declines + breadth.unchanged);
   return (
     <section className="panel span-5">
@@ -74,4 +75,4 @@ export function BreadthPanel({ breadth, sectors }: Props) {
       </div>
     </section>
   );
-}
+});

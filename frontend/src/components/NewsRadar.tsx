@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { fmtTime } from "../format";
 import type { MarketEvent } from "../types";
 
-export function NewsRadar({ events }: { events: MarketEvent[] }) {
+export const NewsRadar = memo(function NewsRadar({ events }: { events: MarketEvent[] }) {
   return (
     <section className="panel span-4">
       <header className="panel-head">
@@ -30,4 +31,4 @@ export function NewsRadar({ events }: { events: MarketEvent[] }) {
       </div>
     </section>
   );
-}
+});
