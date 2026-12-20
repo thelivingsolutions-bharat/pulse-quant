@@ -128,7 +128,8 @@ async def generate_plan(_: None = Depends(require_viewer), __: None = Depends(li
 
 @app.post("/api/plan/alert")
 async def alert_plan(_: None = Depends(require_viewer), __: None = Depends(limit_expensive)):
-    snapshot = await get_engine().ensure_fresh()
+    engine = get_engine()
+    snapshot = await engine.ensure_fresh()
     plan = snapshot.trading_plan
     sent = await engine.alerter.dispatch_trading_plan(plan)
     note = await engine.notifications.notify_plan(plan)

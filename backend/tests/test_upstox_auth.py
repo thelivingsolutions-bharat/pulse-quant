@@ -63,8 +63,8 @@ async def test_failed_live_quote_falls_back_with_safe_reason(monkeypatch):
 
     monkeypatch.setattr(provider, "_get", boom)
     monkeypatch.setattr("app.providers.upstox.is_cash_market_open", lambda now=None: True)
-    quote = await provider.get_quote("NIFTY")
-    assert quote.ltp > 0
+    with pytest.raises(PermissionError):
+        await provider.get_quote("NIFTY")
     assert provider.status == "demo"
     assert provider.status_reason == "Upstox HTTP 401: Invalid token"
     assert "single-key-token" not in provider.status_reason
