@@ -51,11 +51,13 @@ export default function App() {
       rows.forEach((note) => seenIds.current.add(note.id));
       if (!primed.current) {
         primed.current = true;
+        const planNote = fresh.find((note) => note.category === "plan" && !note.read);
+        if (planNote) setToasts([planNote]);
         return;
       }
-      const incoming = fresh.filter((note) => !note.read).slice(0, 3);
+      const incoming = fresh.filter((note) => !note.read).slice(0, 1);
       if (!incoming.length) return;
-      setToasts((current) => [...incoming, ...current].slice(0, 4));
+      setToasts((current) => [...incoming, ...current].slice(0, 1));
       incoming.forEach((note) => {
         playAlertChime();
         showDesktopNotification(note.title, note.body);
@@ -156,7 +158,7 @@ export default function App() {
       <div className="boot">
         <div className="boot-mark">PQ</div>
         <h1>Pulse Quant</h1>
-        <p>{error ?? "Connecting to the scanning engine…"}</p>
+        <p>{error ?? "Fetching live Upstox quotes…"}</p>
       </div>
     );
   }
@@ -215,11 +217,15 @@ export default function App() {
 
       {error ? <div className="banner">{error}</div> : null}
 
+      {!data.market_strip.length ? (
+        <div className="banner">{data.data_reason || "Fetching live Upstox quotes…"}</div>
+      ) : null}
+
       {view === "plan" ? (
         data.trading_plan ? (
           <TradingPlanView plan={data.trading_plan} />
         ) : (
-          <div className="empty">Trading plan is still generating…</div>
+          <div className="empty">{data.data_reason || "Fetching live Upstox quotes…"}</div>
         )
       ) : (
         <main className="grid">
@@ -264,7 +270,14 @@ export default function App() {
           setSoundOn(next);
         }}
       />
-      <ToastStack toasts={toasts} onDismiss={(id) => setToasts((rows) => rows.filter((row) => row.id !== id))} />
+      <ToastStack
+        toasts={toasts}
+        onDismiss={(id) => setToasts((rows) => rows.filter((row) => row.id !== id))}
+        onOpen={(toast) => {
+          if (toast.category === "plan") setView("plan");
+          setToasts((rows) => rows.filter((row) => row.id !== toast.id));
+        }}
+      />
     </div>
   );
 }

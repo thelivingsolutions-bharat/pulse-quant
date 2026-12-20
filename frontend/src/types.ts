@@ -257,6 +257,10 @@ export interface ConvictionStock {
   tier: string;
   bias: string;
   score: number;
+  ltp?: number;
+  change_pct?: number;
+  risk_reward?: number;
+  insight?: string;
   entry_trigger: number;
   stop_loss: number;
   target_1: number;

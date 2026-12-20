@@ -397,10 +397,37 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         quote.low = session.low
         return quote
 
+    def _quote_from_row(self, symbol: str, key: str, row: Dict[str, Any]) -> Quote:
+        ohlc = row.get("ohlc") or {}
+        ltp = float(row.get("last_price") or row.get("ltp") or 0)
+        if ltp <= 0:
+            raise ValueError("quote returned no price")
+        prev = float(ohlc.get("close") or row.get("close") or 0)
+        if row.get("net_change") is not None:
+            change = float(row.get("net_change") or 0)
+        else:
+            change = ltp - prev if prev else 0.0
+        if prev <= 0:
+            prev = ltp - change if change else ltp
+        return Quote(
+            symbol=symbol,
+            name=DISPLAY_NAMES.get(symbol, symbol),
+            ltp=ltp,
+            open=float(ohlc.get("open") or ltp),
+            high=float(ohlc.get("high") or ltp),
+            low=float(ohlc.get("low") or ltp),
+            close=ltp,
+            prev_close=prev,
+            change=round(change, 2),
+            change_pct=round((change / prev) * 100, 2) if prev else 0.0,
+            volume=float(row.get("volume") or 0),
+            instrument_key=key,
+        )
+
     async def get_quote(self, symbol: str) -> Quote:
         if self._circuit_open:
             self.real_quotes.discard(symbol)
-            return await self.fallback.get_quote(symbol)
+            raise PermissionError(self.status_reason)
         try:
             quote_row = await self._market_quote(symbol)
             self.real_quotes.add(symbol)
@@ -413,7 +440,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 self.real_quotes.discard(symbol)
                 if not str(self.status_reason).startswith("Upstox"):
                     self.mark_fallback(safe_upstox_reason(quote_exc, secret=self._secret))
-                return await self.fallback.get_quote(symbol)
+                raise
             try:
                 quote_row = await self._session_trade_quote(symbol)
                 self.real_quotes.add(symbol)
@@ -427,18 +454,35 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 raise
 
     async def get_quotes(self, symbols: List[str]) -> Dict[str, Quote]:
-        semaphore = asyncio.Semaphore(6)
-
-        async def one(symbol: str) -> tuple[str, Optional[Quote]]:
-            async with semaphore:
+        if not self._prepared:
+            await self.prepare()
+        if self._circuit_open:
+            raise PermissionError(self.status_reason)
+        quotes: Dict[str, Quote] = {}
+        keyed = [(symbol, self.instrument_key(symbol)) for symbol in symbols]
+        for start in range(0, len(keyed), 40):
+            chunk = keyed[start:start + 40]
+            data = await self._get(
+                "/v2/market-quote/quotes",
+                params={"instrument_key": ",".join(key for _, key in chunk)},
+            )
+            for symbol, key in chunk:
                 try:
-                    return symbol, await self.get_quote(symbol)
+                    row = self._quote_row(data, key)
+                    quotes[symbol] = self._quote_from_row(symbol, key, row)
+                    self.real_quotes.add(symbol)
                 except Exception:
-                    logger.warning("Upstox quote unavailable for %s", symbol)
-                    return symbol, None
-
-        pairs = await asyncio.gather(*(one(symbol) for symbol in symbols))
-        return {symbol: quote for symbol, quote in pairs if quote is not None}
+                    logger.warning("Batched Upstox quote missing for %s", symbol)
+        missing = [symbol for symbol in symbols if symbol not in quotes]
+        for symbol in missing:
+            try:
+                quotes[symbol] = await self._session_trade_quote(symbol)
+                self.real_quotes.add(symbol)
+            except Exception:
+                logger.warning("Upstox quote unavailable for %s", symbol)
+        if quotes:
+            self.mark_live()
+        return quotes
 
     def _parse_candles(self, rows: List[Any]) -> List[Candle]:
         candles: List[Candle] = []

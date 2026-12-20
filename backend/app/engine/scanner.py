@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import List, Optional
 
 from app.alerts.notifications import NotificationCenter, get_notification_center
@@ -19,10 +21,12 @@ from app.providers.deals import DemoDealDataProvider, HttpDealDataProvider
 from app.providers.flows import DemoFlowDataProvider, HttpFlowDataProvider
 from app.market_hours import is_cash_market_open, session_date_label
 from app.models import (
+    BreadthSnapshot,
     DashboardSnapshot,
     DataStatus,
     MarketRegime,
     MarketStripItem,
+    OptionChainSnapshot,
     SectorSnapshot,
     SignalCategory,
     TradeSignal,
@@ -36,8 +40,13 @@ from app.universe import DISPLAY_NAMES, NIFTY_50, SECTOR_INDICES, parent_sector
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
 WAITING_FOR_UPSTOX = "Waiting for Upstox; showing demo until live data arrives"
+FETCHING_UPSTOX = "Fetching live Upstox quotes…"
 SCAN_BUDGET_SECONDS = 40.0
 STRIP_SYMBOLS = ["NIFTY", "SENSEX", "BANKNIFTY", "INDIAVIX", "CRUDEOIL"]
+SNAPSHOT_CACHE_PATHS = (
+    Path("/tmp/pulse-quant-last-real-snapshot.json"),
+    Path(__file__).resolve().parents[3] / "data" / "cache" / "last-real-snapshot.json",
+)
 
 
 class ScanEngine:
@@ -48,6 +57,7 @@ class ScanEngine:
         store: Optional[PersistenceStore] = None,
         alerter: Optional[TelegramAlerter] = None,
         notifications: Optional[NotificationCenter] = None,
+        restore_cache: bool = False,
     ) -> None:
         self.settings = settings or get_settings()
         self.demo = DemoMarketDataProvider()
@@ -77,6 +87,9 @@ class ScanEngine:
         self.last_attempt_at: Optional[datetime] = None
         self._live_attempted = False
         self._placeholder_scan = False
+        self._fast_ready = asyncio.Event()
+        if restore_cache and self.settings.use_live_market_data:
+            self._restore_cached_snapshot()
 
     async def _candles(self, symbol: str, timeframe: str, limit: int = 120):
         return await self.provider.get_candles(symbol, timeframe, limit)
@@ -95,7 +108,125 @@ class ScanEngine:
     def snapshot_waiting(self) -> bool:
         return self.latest is None or WAITING_FOR_UPSTOX in (self.latest.data_reason or "")
 
+    def _empty_chain(self, underlying: str) -> OptionChainSnapshot:
+        return OptionChainSnapshot(
+            underlying=underlying,
+            spot=0.0,
+            expiry="",
+            pcr=0.0,
+            max_pain=0.0,
+            atm_iv=0.0,
+            iv_skew=0.0,
+            call_wall=0.0,
+            put_wall=0.0,
+            india_vix=0.0,
+            vix_regime="unknown",
+        )
+
+    def loading_snapshot(self, reason: str = FETCHING_UPSTOX) -> DashboardSnapshot:
+        return DashboardSnapshot(
+            generated_at=datetime.now(timezone.utc),
+            data_status=DataStatus.DEMO,
+            data_reason=reason,
+            regime=MarketRegime.CHOPPY,
+            regime_detail=reason,
+            market_strip=[],
+            breadth=BreadthSnapshot(
+                advances=0,
+                declines=0,
+                unchanged=0,
+                advance_decline_ratio=0.0,
+                weighted_breadth=0.0,
+            ),
+            sectors=[],
+            nifty_options=self._empty_chain("NIFTY"),
+            sensex_options=self._empty_chain("SENSEX"),
+            signals=[],
+            events=[],
+            trading_plan=None,
+        )
+
+    def _restore_cached_snapshot(self) -> None:
+        for path in SNAPSHOT_CACHE_PATHS:
+            try:
+                if not path.exists():
+                    continue
+                payload = json.loads(path.read_text())
+                snapshot = DashboardSnapshot.model_validate(payload)
+                if snapshot.data_status in {DataStatus.LIVE, DataStatus.EOD} and snapshot.market_strip:
+                    snapshot.data_reason = "Showing last real Upstox snapshot while refreshing"
+                    self.latest = snapshot
+                    self.latest_plan = snapshot.trading_plan
+                    self._ready.set()
+                    return
+            except Exception:
+                logger.warning("Could not restore cached Upstox snapshot from %s", path)
+
+    def _save_cached_snapshot(self, snapshot: DashboardSnapshot) -> None:
+        if snapshot.data_status not in {DataStatus.LIVE, DataStatus.EOD} or not snapshot.market_strip:
+            return
+        payload = snapshot.model_dump(mode="json")
+        for path in SNAPSHOT_CACHE_PATHS:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(payload))
+            except Exception:
+                logger.warning("Could not cache Upstox snapshot to %s", path)
+
+    def _has_real_prices(self) -> bool:
+        return bool(self.latest and self.latest.market_strip and self.latest.data_status in {DataStatus.LIVE, DataStatus.EOD})
+
+    async def publish_fast_quotes(self) -> None:
+        if not isinstance(self.provider, UpstoxMarketDataProvider):
+            return
+        quotes = await self.provider.get_quotes(STRIP_SYMBOLS + NIFTY_50)
+        missing = [symbol for symbol in STRIP_SYMBOLS if symbol not in quotes]
+        if missing:
+            raise RuntimeError(self.provider.status_reason or f"Upstox quote missing for {', '.join(missing)}")
+        strip = [
+            MarketStripItem(
+                symbol=symbol,
+                name=DISPLAY_NAMES[symbol],
+                ltp=quotes[symbol].ltp,
+                change=quotes[symbol].change,
+                change_pct=quotes[symbol].change_pct,
+            )
+            for symbol in STRIP_SYMBOLS
+        ]
+        status = DataStatus.LIVE if is_cash_market_open() else DataStatus.EOD
+        reason = "Live Upstox quotes" if status == DataStatus.LIVE else f"EOD · {session_date_label()}"
+        if self.latest is None or not self.latest.market_strip:
+            snapshot = self.loading_snapshot(reason)
+            snapshot.data_status = status
+            snapshot.market_strip = strip
+            snapshot.session_date = session_date_label()
+            self.latest = snapshot
+        else:
+            self.latest.market_strip = strip
+            self.latest.data_status = status
+            self.latest.data_reason = reason
+            self.latest.session_date = session_date_label()
+            self.latest.generated_at = datetime.now(timezone.utc)
+            if self.latest.trading_plan:
+                by_symbol = {row.symbol: quotes[row.symbol] for row in self.latest.trading_plan.conviction_book if row.symbol in quotes}
+                for row in self.latest.trading_plan.conviction_book:
+                    quote = by_symbol.get(row.symbol)
+                    if quote:
+                        row.ltp = quote.ltp
+                        row.change_pct = quote.change_pct
+        self._fast_ready.set()
+        self._ready.set()
+
     async def ensure_fresh(self, force: bool = False, wait_seconds: float = 8.0) -> DashboardSnapshot:
+        if self.settings.use_live_market_data:
+            if self.latest is None:
+                self.latest = self.loading_snapshot()
+            if force or not self._has_real_prices() or self.snapshot_is_stale() or self.snapshot_waiting():
+                self.last_attempt_at = datetime.now(timezone.utc)
+                await self.refresh_now(wait_seconds=40.0 if force else min(wait_seconds, 3.0))
+            if self.latest is None:
+                self.latest = self.loading_snapshot(self.last_error or FETCHING_UPSTOX)
+            return self.latest
         if self.latest is None:
             try:
                 await asyncio.wait_for(self._ready.wait(), timeout=3.0)
@@ -103,8 +234,6 @@ class ScanEngine:
                 pass
             if self.latest is None:
                 await self.publish_demo_placeholder()
-        if self.settings.use_live_market_data and (force or self.snapshot_waiting() or self.snapshot_is_stale()):
-            await self.refresh_now(wait_seconds=40.0 if force else wait_seconds)
         if self.latest is None:
             return await self.publish_demo_placeholder()
         return self.latest
@@ -117,12 +246,17 @@ class ScanEngine:
         except asyncio.TimeoutError:
             logger.warning("Live scan still running after %.1fs", wait_seconds)
         if self.latest is None:
+            if self.settings.use_live_market_data:
+                self.latest = self.loading_snapshot(self.last_error or FETCHING_UPSTOX)
+                return self.latest
             return await self.publish_demo_placeholder()
         return self.latest
 
     async def _bounded_scan(self) -> DashboardSnapshot:
         self.last_attempt_at = datetime.now(timezone.utc)
         try:
+            if self.settings.use_live_market_data:
+                await asyncio.wait_for(self.publish_fast_quotes(), timeout=8.0)
             snapshot = await asyncio.wait_for(self.scan_once(), timeout=SCAN_BUDGET_SECONDS)
             self._live_attempted = True
             return snapshot
@@ -134,6 +268,9 @@ class ScanEngine:
             self.note_attempt_failure(reason)
             logger.exception("Scan failed: %s", type(exc).__name__)
             if self.latest is None:
+                if self.settings.use_live_market_data:
+                    self.latest = self.loading_snapshot(reason)
+                    return self.latest
                 return await self.publish_demo_placeholder()
             return self.latest
 
@@ -145,14 +282,17 @@ class ScanEngine:
         if self.latest is None:
             return
         self.latest.generated_at = self.last_attempt_at
-        if self.latest.data_status == DataStatus.DEMO or WAITING_FOR_UPSTOX in (self.latest.data_reason or ""):
-            self.latest.data_status = DataStatus.DEMO
+        if self._has_real_prices():
             self.latest.data_reason = reason
         else:
+            self.latest.data_status = DataStatus.DEMO
             self.latest.data_reason = reason
+            self.latest.market_strip = []
 
     async def publish_demo_placeholder(self) -> DashboardSnapshot:
-        if self.latest is not None and self._live_attempted:
+        if self.settings.use_live_market_data:
+            if self.latest is None:
+                self.latest = self.loading_snapshot(self.last_error or FETCHING_UPSTOX)
             return self.latest
         if self.latest is not None and self._live_attempted:
             return self.latest
@@ -370,6 +510,7 @@ class ScanEngine:
             self.last_error = None
             self.last_attempt_at = snapshot.generated_at
             snapshot.scanner_meta["last_attempt_ist"] = self.last_attempt_ist()
+            self._save_cached_snapshot(snapshot)
             logger.info("Scan %s complete: %s signals, regime=%s", self.scan_count, len(signals), regime.value)
             return snapshot
 
@@ -388,7 +529,18 @@ class ScanEngine:
 
     async def run_forever(self) -> None:
         self._running = True
-        if self.latest is None and self.settings.use_live_market_data:
+        if self.settings.use_live_market_data:
+            if self.latest is None:
+                self.latest = self.loading_snapshot()
+            try:
+                await self.publish_fast_quotes()
+            except Exception as exc:
+                reason = self.provider.status_reason if isinstance(self.provider, UpstoxMarketDataProvider) else "Upstox request failed"
+                if not str(reason).startswith("Upstox"):
+                    reason = "Upstox request failed"
+                self.note_attempt_failure(reason)
+                logger.warning("Fast Upstox quote load failed: %s", type(exc).__name__)
+        elif self.latest is None:
             try:
                 await self.publish_demo_placeholder()
             except Exception:
@@ -407,5 +559,5 @@ _ENGINE: Optional[ScanEngine] = None
 def get_engine() -> ScanEngine:
     global _ENGINE
     if _ENGINE is None:
-        _ENGINE = ScanEngine()
+        _ENGINE = ScanEngine(restore_cache=True)
     return _ENGINE

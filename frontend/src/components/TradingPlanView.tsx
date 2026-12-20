@@ -251,33 +251,41 @@ export function TradingPlanView({ plan }: { plan: TradingPlan }) {
         {rows.length === 0 ? (
           <div className="empty">No names in this conviction tier for the next session.</div>
         ) : (
-          <div className="signal-list">
-            {rows.map((row) => (
-              <button key={`${row.symbol}-${row.tier}`} className="signal plan-tap" onClick={() => openStock(row)}>
-                <div className="signal-top">
-                  <div>
-                    <strong>{row.symbol}</strong>
-                    <span className={tierClass(row.tier)}>{row.tier}</span>
-                  </div>
-                  <div className="score">
-                    <span className="label">Conviction</span>
-                    <strong className="num">{row.score.toFixed(1)}</strong>
-                  </div>
-                </div>
-                <div className="signal-meta">
-                  <span>{row.option_setup}</span>
-                  <span>{row.sector}</span>
-                  <span>HTF {row.technical_setup}</span>
-                </div>
-                <div className="levels">
-                  <div><span className="label">Trigger</span><strong className="num">{fmt(row.entry_trigger)}</strong></div>
-                  <div><span className="label">Stop</span><strong className="num down">{fmt(row.stop_loss)}</strong></div>
-                  <div><span className="label">T1</span><strong className="num up">{fmt(row.target_1)}</strong></div>
-                  <div><span className="label">T2</span><strong className="num up">{fmt(row.target_2)}</strong></div>
-                </div>
-                <span className="tap-hint">Tap for reasoning ›</span>
-              </button>
-            ))}
+          <div className="reco-table-wrap">
+            <table className="reco-table">
+              <thead>
+                <tr>
+                  <th>Symbol & Tier</th>
+                  <th>LTP & % Chg</th>
+                  <th>Score</th>
+                  <th>Trigger / Entry</th>
+                  <th>Stop-Loss</th>
+                  <th>Targets (T1 / T2)</th>
+                  <th>R:R</th>
+                  <th>Insight</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={`${row.symbol}-${row.tier}`} onClick={() => openStock(row)}>
+                    <td>
+                      <strong>{row.symbol}</strong>
+                      <span className={tierClass(row.tier)}>{row.tier}</span>
+                    </td>
+                    <td className="num">
+                      {fmt(row.ltp || 0)}
+                      <span className={signedClass(row.change_pct || 0)}> {fmtPct(row.change_pct || 0)}</span>
+                    </td>
+                    <td className="num">{row.score.toFixed(1)}</td>
+                    <td className="num">{fmt(row.entry_trigger)}</td>
+                    <td className="num down">{fmt(row.stop_loss)}</td>
+                    <td className="num up">{fmt(row.target_1)} / {fmt(row.target_2)}</td>
+                    <td className="num">{(row.risk_reward || 0).toFixed(2)}</td>
+                    <td>{row.insight || row.rationale[0] || "Tap for reasoning"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

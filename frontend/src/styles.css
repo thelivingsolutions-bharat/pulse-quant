@@ -43,6 +43,13 @@ body {
 }
 
 .desk { min-height: 100vh; padding: 16px 18px 28px; }
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: #0b1016;
+  padding: 8px 0;
+}
 .topbar, .panel-head, .brand, .top-meta, .signal-top, .event-top, .chain-title {
   display: flex;
   align-items: center;
@@ -167,6 +174,19 @@ tr.atm { background: rgba(212, 176, 106, 0.06); }
   font: inherit;
   cursor: pointer;
   background: transparent;
+  pointer-events: auto;
+  position: relative;
+  z-index: 1;
+}
+.reco-table-wrap { overflow-x: auto; margin-top: 10px; }
+.reco-table { width: 100%; border-collapse: collapse; min-width: 860px; }
+.reco-table th, .reco-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-size: 12px; }
+.reco-table tbody tr { cursor: pointer; }
+.reco-table th:first-child, .reco-table td:first-child {
+  position: sticky;
+  left: 0;
+  background: #10161d;
+  z-index: 2;
 }
 .tap-hint { display: inline-block; margin-top: 8px; color: var(--gold); font-size: 12px; }
 .plan-drawer-backdrop {
@@ -298,11 +318,15 @@ tr.atm { background: rgba(212, 176, 106, 0.06); }
   .span-4, .span-5, .span-7, .span-8, .span-12 { grid-column: span 2; }
 }
 @media (max-width: 720px) {
-  .desk { padding: 12px; overflow-x: hidden; }
+  .desk { padding: 12px; overflow-x: clip; }
+  .plan-view, .plan-view .panel, .reco-table-wrap { min-width: 0; max-width: 100%; }
+  .filters { overflow-x: auto; }
   .topbar { align-items: flex-start; }
   .brand small { display: none; }
   .top-meta { width: 100%; justify-content: flex-start; }
-  .view-toggle button { white-space: nowrap; }
+  .view-toggle button, .bell { min-height: 40px; min-width: 72px; white-space: nowrap; }
+  .toast-stack { left: 12px; right: 12px; bottom: 12px; width: auto; }
+  .toast p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .strip, .grid, .plan-view, .chain-wrap, .split, .heatmap, .levels, .kv-grid, .breadth-stats, .plan-index-grid { grid-template-columns: 1fr; }
   .span-4, .span-5, .span-7, .span-8, .span-12 { grid-column: span 1; }
 }

@@ -91,21 +91,35 @@ export function NotificationCenter({
 export function ToastStack({
   toasts,
   onDismiss,
+  onOpen,
 }: {
   toasts: AppNotification[];
   onDismiss: (id: string) => void;
+  onOpen?: (toast: AppNotification) => void;
 }) {
   if (!toasts.length) return null;
+  const visible = toasts.slice(0, 1);
   return (
     <div className="toast-stack">
-      {toasts.map((toast) => (
-        <article key={toast.id} className={`toast ${toast.severity}`}>
+      {visible.map((toast) => (
+        <article
+          key={toast.id}
+          className={`toast ${toast.severity}`}
+          onClick={() => onOpen?.(toast)}
+        >
           <div>
             <span className={`cat ${toast.category}`}>{toast.category}</span>
             <strong>{toast.title}</strong>
             <p>{toast.body}</p>
           </div>
-          <button onClick={() => onDismiss(toast.id)}>Dismiss</button>
+          <button
+            onClick={(event) => {
+              event.stopPropagation();
+              onDismiss(toast.id);
+            }}
+          >
+            Dismiss
+          </button>
         </article>
       ))}
     </div>

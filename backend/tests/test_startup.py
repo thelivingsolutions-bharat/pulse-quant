@@ -12,6 +12,9 @@ from app.main import app
 def _reset_runtime() -> None:
     get_settings.cache_clear()
     scanner_mod._ENGINE = None
+    for path in scanner_mod.SNAPSHOT_CACHE_PATHS:
+        if path.exists():
+            path.unlink()
 
 
 @pytest.fixture
@@ -36,12 +39,11 @@ def test_startup_with_upstox_key_does_not_block(live_key_client):
     health = client.get("/api/health").json()
     assert health["ok"] is True
     assert "invalid-test-key" not in str(health)
-    plan = client.get("/api/plan").json()
-    assert plan["plan_date"]
     snapshot = client.get("/api/snapshot").json()
-    assert snapshot["market_strip"]
-    assert snapshot["trading_plan"]
     assert "Waiting for Upstox" not in (snapshot.get("data_reason") or "")
+    prices = [item["ltp"] for item in snapshot.get("market_strip") or []]
+    assert 52665.21 not in prices
+    assert 25715.18 not in prices
     assert "invalid-test-key" not in str(snapshot)
     health = client.get("/api/health").json()
     assert health["upstox_configured"] is True

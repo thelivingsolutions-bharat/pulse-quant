@@ -361,6 +361,10 @@ class ConvictionStock(BaseModel):
     tier: str
     bias: str
     score: float
+    ltp: float = 0.0
+    change_pct: float = 0.0
+    risk_reward: float = 0.0
+    insight: str = ""
     entry_trigger: float
     stop_loss: float
     target_1: float

@@ -150,7 +150,7 @@ async def test_trading_plan_generation_includes_bullish_lists():
     assert plan.institutional_bias.regime
     assert plan.bulk_deals
     assert len(plan.conviction_book) >= 15
-    assert all(row.reasoning and row.reasoning.thesis for row in plan.conviction_book)
+    assert all(row.reasoning and row.reasoning.thesis and row.ltp > 0 and row.insight for row in plan.conviction_book)
     assert plan.bullish_for_tomorrow == plan.highly_bullish + plan.bullish
     for row in plan.bullish_for_tomorrow:
         assert row.tier in {TIER_HIGHLY_BULLISH, TIER_BULLISH}

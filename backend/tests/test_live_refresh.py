@@ -75,7 +75,11 @@ async def test_mocked_eod_scan_uses_real_strip_prices(monkeypatch):
 
     monkeypatch.setattr(provider, "prepare", fake_prepare)
     monkeypatch.setattr(provider, "get_candles", fake_candles)
+    async def fake_quotes(symbols):
+        return {symbol: await fake_quote(symbol) for symbol in symbols}
+
     monkeypatch.setattr(provider, "get_quote", fake_quote)
+    monkeypatch.setattr(provider, "get_quotes", fake_quotes)
     monkeypatch.setattr(provider, "get_option_chain", fake_chain)
     monkeypatch.setattr("app.providers.upstox.is_cash_market_open", lambda now=None: False)
     monkeypatch.setattr("app.engine.scanner.is_cash_market_open", lambda now=None: False)
