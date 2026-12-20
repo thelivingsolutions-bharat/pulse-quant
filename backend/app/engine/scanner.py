@@ -71,6 +71,17 @@ class ScanEngine:
     async def _candles(self, symbol: str, timeframe: str, limit: int = 120):
         return await self.provider.get_candles(symbol, timeframe, limit)
 
+    def snapshot_is_stale(self) -> bool:
+        if self.latest is None:
+            return True
+        age = (datetime.now(timezone.utc) - self.latest.generated_at).total_seconds()
+        return age >= max(5, self.settings.scan_interval_seconds)
+
+    async def ensure_fresh(self) -> DashboardSnapshot:
+        if self.snapshot_is_stale():
+            return await self.scan_once()
+        return self.latest
+
     async def scan_once(self) -> DashboardSnapshot:
         async with self._lock:
             if isinstance(self.provider, DemoMarketDataProvider):

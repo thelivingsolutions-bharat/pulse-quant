@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
@@ -37,13 +38,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Pulse Quant", version="1.0.0", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list or ["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if settings.cors_origin_list:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 @app.get("/api/health")
@@ -64,10 +68,7 @@ async def health():
 
 @app.get("/api/dashboard")
 async def dashboard():
-    engine = get_engine()
-    if engine.latest is None:
-        await engine.scan_once()
-    return engine.latest
+    return await get_engine().ensure_fresh()
 
 
 @app.get("/api/signals")
@@ -100,10 +101,8 @@ async def news():
 
 @app.get("/api/plan")
 async def trading_plan():
-    engine = get_engine()
-    if engine.latest is None or engine.latest.trading_plan is None:
-        await engine.scan_once()
-    return engine.latest.trading_plan
+    snapshot = await get_engine().ensure_fresh()
+    return snapshot.trading_plan
 
 
 @app.post("/api/plan/generate")
@@ -179,3 +178,7 @@ async def live_feed(ws: WebSocket):
             await ws.close()
         except Exception:
             pass
+
+
+if FRONTEND_DIST.exists():
+    app.frontend("/", directory=str(FRONTEND_DIST), fallback="index.html")

@@ -44,6 +44,15 @@ Open [http://localhost:5173](http://localhost:5173). The API health check is [ht
 
 With empty keys, `DEMO_MODE=true` keeps the full pipeline on simulated NSE/BSE/MCX data.
 
+### Single-process production serve
+
+```bash
+python3 build.py
+PORT=8000 python3 -m uvicorn server:app --host 0.0.0.0 --port 8000
+```
+
+Open [http://localhost:8000](http://localhost:8000). The built desk, `/api/*`, and `/ws/live` are served from that one origin. Leave `VITE_API_BASE_URL` and `VITE_WS_URL` blank so the browser never calls `localhost:8000` after publish.
+
 ## Tests and production build
 
 ```bash

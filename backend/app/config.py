@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     demo_mode: bool = True
+    # When no Upstox token is configured the scanner stays on demo data.
     scan_interval_seconds: int = 20
     signal_score_threshold: float = 72.0
     log_level: str = "INFO"
