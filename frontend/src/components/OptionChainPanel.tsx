@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { fmt } from "../format";
 import type { OptionChainSnapshot } from "../types";
 
@@ -73,7 +74,7 @@ function ChainCard({ chain }: { chain: OptionChainSnapshot }) {
   );
 }
 
-export function OptionChainPanel({ nifty, sensex }: { nifty: OptionChainSnapshot; sensex: OptionChainSnapshot }) {
+export const OptionChainPanel = memo(function OptionChainPanel({ nifty, sensex }: { nifty: OptionChainSnapshot; sensex: OptionChainSnapshot }) {
   return (
     <section className="panel span-7">
       <header className="panel-head">
@@ -86,4 +87,4 @@ export function OptionChainPanel({ nifty, sensex }: { nifty: OptionChainSnapshot
       </div>
     </section>
   );
-}
+});

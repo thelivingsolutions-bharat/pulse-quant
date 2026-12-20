@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { fmt } from "../format";
 import type { SignalCategory, TradeSignal } from "../types";
 
@@ -16,7 +17,7 @@ interface Props {
   total: number;
 }
 
-export function SignalsPanel({ signals, filter, onFilter, total }: Props) {
+export const SignalsPanel = memo(function SignalsPanel({ signals, filter, onFilter, total }: Props) {
   return (
     <section className="panel span-8">
       <header className="panel-head">
@@ -80,4 +81,4 @@ export function SignalsPanel({ signals, filter, onFilter, total }: Props) {
       )}
     </section>
   );
-}
+});

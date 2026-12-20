@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { fmt, fmtPct, signedClass } from "../format";
 import type { ConvictionStock, FnoPlan, IndexGamePlan, PlanReasoning, TradingPlan } from "../types";
 
@@ -93,7 +93,7 @@ function PlanDetailDrawer({ detail, onClose }: { detail: DetailState; onClose: (
   );
 }
 
-export function TradingPlanView({ plan }: { plan: TradingPlan }) {
+export const TradingPlanView = memo(function TradingPlanView({ plan }: { plan: TradingPlan }) {
   const [tier, setTier] = useState<(typeof TIER_FILTERS)[number]>("All");
   const [detail, setDetail] = useState<DetailState | null>(null);
   const flow = plan.institutional_flow;
@@ -359,4 +359,4 @@ export function TradingPlanView({ plan }: { plan: TradingPlan }) {
       {detail ? <PlanDetailDrawer detail={detail} onClose={() => setDetail(null)} /> : null}
     </div>
   );
-}
+});
