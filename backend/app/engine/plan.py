@@ -31,6 +31,8 @@ from app.models import (
     WatchlistStock,
 )
 from app.market_hours import session_date_label
+from app.providers.deals import DemoDealDataProvider
+from app.providers.flows import DemoFlowDataProvider
 from app.universe import DISPLAY_NAMES, parent_sector
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -539,6 +541,51 @@ def _build_fno_plans(index_plans: Sequence[IndexGamePlan], book: Sequence[Convic
             )
         )
     return plans
+
+
+async def generate_baseline_plan(
+    *,
+    quotes: Dict[str, Quote],
+    sectors: Sequence[SectorSnapshot],
+    data_status: DataStatus = DataStatus.DEMO,
+) -> TradingPlan:
+    """Quote-only plan so the desk can render before candles and option chains arrive."""
+
+    class _QuoteProvider:
+        async def get_previous_day(self, symbol: str) -> Dict[str, float]:
+            quote = quotes[symbol]
+            return {"high": quote.high, "low": quote.low, "close": quote.prev_close or quote.ltp, "open": quote.open}
+
+        async def get_candles(self, symbol: str, timeframe: str, limit: int = 120):
+            return []
+
+        async def get_option_chain(self, underlying: str):
+            raise RuntimeError("option chain pending")
+
+    empty_chain = OptionChainSnapshot(
+        underlying="NIFTY",
+        spot=quotes["NIFTY"].ltp if "NIFTY" in quotes else 0.0,
+        expiry="",
+        pcr=0.0,
+        max_pain=0.0,
+        atm_iv=0.0,
+        iv_skew=0.0,
+        call_wall=0.0,
+        put_wall=0.0,
+        india_vix=quotes["INDIAVIX"].ltp if "INDIAVIX" in quotes else 0.0,
+        vix_regime="pending",
+    )
+    sensex_chain = empty_chain.model_copy(update={"underlying": "SENSEX", "spot": quotes["SENSEX"].ltp if "SENSEX" in quotes else 0.0})
+    return await generate_trading_plan(
+        provider=_QuoteProvider(),
+        flow_provider=DemoFlowDataProvider(),
+        deal_provider=DemoDealDataProvider(),
+        quotes=quotes,
+        sectors=sectors,
+        nifty_chain=empty_chain,
+        sensex_chain=sensex_chain,
+        data_status=data_status,
+    )
 
 
 async def generate_trading_plan(

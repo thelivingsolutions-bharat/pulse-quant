@@ -94,6 +94,8 @@ async def health():
         "data_reason": snapshot.data_reason,
         "upstox_configured": engine.settings.upstox_configured,
         "last_attempt_ist": engine.last_attempt_ist(),
+        "hydrate_stage": engine.hydrate_stage,
+        "last_timeout": engine.last_timeout,
         "persistence": store.backend,
         "telegram": settings.telegram_configured,
         "scans": engine.scan_count,

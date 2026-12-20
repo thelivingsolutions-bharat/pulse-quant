@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+
+import httpx
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -15,7 +17,7 @@ from app.config import Settings, get_settings
 from app.engine.breadth import compute_breadth, rank_sectors
 from app.engine.events import demo_events, market_event_caution
 from app.engine.indicators import adx, last_valid
-from app.engine.plan import generate_trading_plan
+from app.engine.plan import generate_baseline_plan, generate_trading_plan
 from app.engine.scoring import score_setup
 from app.providers.deals import DemoDealDataProvider, HttpDealDataProvider
 from app.providers.flows import DemoFlowDataProvider, HttpFlowDataProvider
@@ -27,6 +29,7 @@ from app.models import (
     MarketRegime,
     MarketStripItem,
     OptionChainSnapshot,
+    Quote,
     SectorSnapshot,
     SignalCategory,
     TradeSignal,
@@ -89,6 +92,9 @@ class ScanEngine:
         self._live_attempted = False
         self._placeholder_scan = False
         self._fast_ready = asyncio.Event()
+        self.hydrate_stage = "idle"
+        self.last_timeout = ""
+        self._retry_task: Optional[asyncio.Task] = None
         if restore_cache and self.settings.use_live_market_data:
             self._restore_cached_snapshot()
 
@@ -179,13 +185,22 @@ class ScanEngine:
     def _has_real_prices(self) -> bool:
         return bool(self.latest and self.latest.market_strip and self.latest.data_status in {DataStatus.LIVE, DataStatus.EOD})
 
-    async def publish_fast_quotes(self) -> None:
+    async def publish_fast_quotes(self) -> Dict[str, Quote]:
         if not isinstance(self.provider, UpstoxMarketDataProvider):
-            return
-        quotes = await self.provider.get_quotes(STRIP_SYMBOLS + NIFTY_50)
+            return {}
+        self.hydrate_stage = "quotes"
+        quotes = await self.provider.get_quotes(STRIP_SYMBOLS)
         missing = [symbol for symbol in STRIP_SYMBOLS if symbol not in quotes]
         if missing:
-            raise RuntimeError(self.provider.status_reason or f"Upstox quote missing for {', '.join(missing)}")
+            self.last_timeout = self.provider.status_reason or "Upstox quotes timeout"
+            raise RuntimeError(self.last_timeout)
+        stock_quotes = await self.provider.get_quotes(list(NIFTY_50))
+        quotes.update(stock_quotes)
+        sector_codes = [code for code, _name in SECTOR_INDICES]
+        try:
+            quotes.update(await self.provider.get_quotes(sector_codes))
+        except Exception:
+            logger.warning("Sector quotes unavailable during stage 1")
         strip = [
             MarketStripItem(
                 symbol=symbol,
@@ -196,29 +211,46 @@ class ScanEngine:
             )
             for symbol in STRIP_SYMBOLS
         ]
+        constituents = [quotes[symbol] for symbol in NIFTY_50 if symbol in quotes]
+        breadth = compute_breadth(constituents) if constituents else self.loading_snapshot().breadth
+        sectors = rank_sectors(
+            [
+                SectorSnapshot(
+                    symbol=code,
+                    name=name,
+                    ltp=quotes[code].ltp,
+                    change_pct=quotes[code].change_pct,
+                    momentum=quotes[code].change_pct,
+                )
+                for code, name in SECTOR_INDICES
+                if code in quotes
+            ]
+        )
         status = DataStatus.LIVE if is_cash_market_open() else DataStatus.EOD
         reason = "Live Upstox quotes" if status == DataStatus.LIVE else f"EOD · {session_date_label()}"
-        if self.latest is None or not self.latest.market_strip:
-            snapshot = self.loading_snapshot(reason)
-            snapshot.data_status = status
-            snapshot.market_strip = strip
-            snapshot.session_date = session_date_label()
-            self.latest = snapshot
-        else:
-            self.latest.market_strip = strip
-            self.latest.data_status = status
-            self.latest.data_reason = reason
-            self.latest.session_date = session_date_label()
-            self.latest.generated_at = datetime.now(timezone.utc)
-            if self.latest.trading_plan:
-                by_symbol = {row.symbol: quotes[row.symbol] for row in self.latest.trading_plan.conviction_book if row.symbol in quotes}
-                for row in self.latest.trading_plan.conviction_book:
-                    quote = by_symbol.get(row.symbol)
-                    if quote:
-                        row.ltp = quote.ltp
-                        row.change_pct = quote.change_pct
+        plan = None
+        if constituents and all(symbol in quotes for symbol in ("NIFTY", "SENSEX", "BANKNIFTY", "CRUDEOIL")):
+            try:
+                plan = await generate_baseline_plan(quotes=quotes, sectors=sectors, data_status=status)
+            except Exception:
+                logger.exception("Baseline trading plan failed")
+        snapshot = self.latest if self.latest is not None else self.loading_snapshot(reason)
+        snapshot.generated_at = datetime.now(timezone.utc)
+        snapshot.data_status = status
+        snapshot.data_reason = reason
+        snapshot.session_date = session_date_label()
+        snapshot.market_strip = strip
+        snapshot.breadth = breadth
+        snapshot.sectors = sectors
+        if plan is not None:
+            snapshot.trading_plan = plan
+            self.latest_plan = plan
+        snapshot.regime_detail = reason
+        self.latest = snapshot
+        self.last_timeout = ""
         self._fast_ready.set()
         self._ready.set()
+        return quotes
 
     def kick_refresh(self) -> None:
         if self._scan_task is None or self._scan_task.done():
@@ -283,9 +315,33 @@ class ScanEngine:
         self.last_attempt_at = datetime.now(timezone.utc)
         try:
             if self.settings.use_live_market_data:
-                await asyncio.wait_for(self.publish_fast_quotes(), timeout=8.0)
-            snapshot = await asyncio.wait_for(self.scan_once(), timeout=SCAN_BUDGET_SECONDS)
+                try:
+                    await self.publish_fast_quotes()
+                except Exception as exc:
+                    reason = "Upstox quotes timeout (retrying…)" if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)) or "timeout" in str(exc).lower() else (
+                        self.provider.status_reason if isinstance(self.provider, UpstoxMarketDataProvider) else "Upstox quotes failed"
+                    )
+                    self.last_timeout = reason
+                    self.hydrate_stage = "quotes"
+                    self.note_attempt_failure(reason)
+                    self._schedule_quote_retry()
+                    if self.latest is None:
+                        self.latest = self.loading_snapshot(reason)
+                    return self.latest
+            self.hydrate_stage = "enrichment"
+            try:
+                snapshot = await asyncio.wait_for(self.scan_once(), timeout=SCAN_BUDGET_SECONDS)
+            except Exception as exc:
+                if self._has_real_prices() and self.latest is not None:
+                    detail = "Upstox enrichment timeout" if isinstance(exc, asyncio.TimeoutError) else "Upstox enrichment incomplete"
+                    self.last_timeout = detail
+                    self.latest.data_reason = f"{self.latest.data_reason}; {detail}"
+                    self._live_attempted = True
+                    logger.warning("Stage 2 enrichment failed: %s", type(exc).__name__)
+                    return self.latest
+                raise
             self._live_attempted = True
+            self.hydrate_stage = "ready"
             return snapshot
         except Exception as exc:
             self._live_attempted = True
@@ -314,7 +370,6 @@ class ScanEngine:
         else:
             self.latest.data_status = DataStatus.DEMO
             self.latest.data_reason = reason
-            self.latest.market_strip = []
 
     async def publish_demo_placeholder(self) -> DashboardSnapshot:
         if self.settings.use_live_market_data:
@@ -376,10 +431,22 @@ class ScanEngine:
             sector_rows = await asyncio.gather(*(sector_row(code, name) for code, name in SECTOR_INDICES))
             sectors = rank_sectors([row for row in sector_rows if row is not None])
 
-            nifty_chain = await self.provider.get_option_chain("NIFTY")
-            sensex_chain = await self.provider.get_option_chain("SENSEX")
+            try:
+                nifty_chain = await self.provider.get_option_chain("NIFTY")
+            except Exception:
+                logger.warning("Nifty option chain unavailable; keeping stage 1 snapshot")
+                nifty_chain = self.latest.nifty_options if self.latest is not None else self._empty_chain("NIFTY")
+            try:
+                sensex_chain = await self.provider.get_option_chain("SENSEX")
+            except Exception:
+                logger.warning("Sensex option chain unavailable; keeping stage 1 snapshot")
+                sensex_chain = self.latest.sensex_options if self.latest is not None else self._empty_chain("SENSEX")
 
-            nifty_15 = await self._candles("NIFTY", "15m", 90)
+            try:
+                nifty_15 = await self._candles("NIFTY", "15m", 90)
+            except Exception:
+                logger.warning("Nifty 15m candles unavailable")
+                nifty_15 = []
             if len(nifty_15) >= 30:
                 adx_val = last_valid(
                     adx(
@@ -405,7 +472,13 @@ class ScanEngine:
             threshold = self.settings.signal_score_threshold
 
             async def evaluate(symbol: str, category: SignalCategory, chain=None, display=None):
-                prev = await self.provider.get_previous_day(symbol)
+                try:
+                    prev = await self.provider.get_previous_day(symbol)
+                except Exception:
+                    quote_fallback = quotes.get(symbol)
+                    if quote_fallback is None:
+                        return
+                    prev = {"high": quote_fallback.high, "low": quote_fallback.low, "close": quote_fallback.prev_close or quote_fallback.ltp}
                 quote = quotes.get(symbol) or await self.provider.get_quote(symbol)
                 signal = score_setup(
                     category=category,
@@ -576,6 +649,17 @@ class ScanEngine:
             await self._bounded_scan()
             closed = self.latest is not None and self.latest.data_status == DataStatus.EOD and self._has_real_prices()
             await asyncio.sleep(EOD_CACHE_SECONDS if closed else self.settings.scan_interval_seconds)
+
+    def _schedule_quote_retry(self) -> None:
+        if self._retry_task is not None and not self._retry_task.done():
+            return
+
+        async def _retry() -> None:
+            await asyncio.sleep(5)
+            if self._running or self.latest is None or not self._has_real_prices():
+                self.kick_refresh()
+
+        self._retry_task = asyncio.create_task(_retry())
 
     def stop(self) -> None:
         self._running = False
