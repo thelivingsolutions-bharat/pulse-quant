@@ -1,0 +1,160 @@
+:root {
+  --bg: #07090c;
+  --bg-elev: #0d1116;
+  --panel: #11161d;
+  --line: #1e2732;
+  --text: #e7edf4;
+  --muted: #8b98a8;
+  --up: #3dbe8c;
+  --down: #e25b5b;
+  --gold: #d4b06a;
+  --blue: #6ea8d8;
+  --shadow: 0 0 0 1px rgba(255, 255, 255, 0.02);
+}
+
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+body {
+  font-family: "IBM Plex Sans", sans-serif;
+  letter-spacing: 0.01em;
+}
+.num, table, .clock, .score strong { font-family: "IBM Plex Mono", monospace; font-variant-numeric: tabular-nums; }
+.up { color: var(--up); }
+.down { color: var(--down); }
+.flat, .muted { color: var(--muted); }
+.tiny { font-size: 11px; }
+.label { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+
+.boot {
+  min-height: 100vh;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  gap: 8px;
+}
+.boot-mark, .brand-mark {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--gold);
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.desk { min-height: 100vh; padding: 16px 18px 28px; }
+.topbar, .panel-head, .brand, .top-meta, .signal-top, .event-top, .chain-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.brand { justify-content: flex-start; }
+.brand small, .clock { color: var(--muted); font-size: 12px; }
+.brand strong { display: block; font-size: 16px; }
+.status-pill {
+  border: 1px solid var(--line);
+  padding: 3px 8px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+.status-pill.live { color: var(--up); border-color: #245c48; }
+.status-pill.demo { color: var(--gold); border-color: #5c4c28; }
+
+.strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0;
+}
+.strip-item, .panel, .signal, .event, .chain-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.strip-item { padding: 10px 12px; }
+.strip-item strong { display: block; font-size: 20px; margin: 4px 0; }
+.strip-item .chg { font-size: 12px; }
+.regime.trending { border-color: #245c48; }
+.regime.choppy { border-color: #5c4c28; }
+.regime.event-caution { border-color: #6a3030; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.span-4 { grid-column: span 4; }
+.span-5 { grid-column: span 5; }
+.span-7 { grid-column: span 7; }
+.span-8 { grid-column: span 8; }
+.panel { padding: 14px; min-height: 280px; }
+.panel h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.panel h3 { margin: 14px 0 8px; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
+
+.breadth-stats, .kv-grid, .levels, .breakdown {
+  display: grid;
+  gap: 8px;
+}
+.breadth-stats, .kv-grid { grid-template-columns: repeat(4, 1fr); margin-top: 12px; }
+.kv-grid { grid-template-columns: repeat(3, 1fr); }
+.levels { grid-template-columns: repeat(5, 1fr); margin-top: 10px; }
+.ad-bar { display: flex; height: 6px; margin: 12px 0; background: #1a222c; }
+.ad-bar .adv { background: var(--up); }
+.ad-bar .dec { background: var(--down); }
+.ad-bar .unc { background: #4b5563; }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tape { list-style: none; margin: 0; padding: 0; }
+.tape li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; padding: 5px 0; border-bottom: 1px solid #18202a; font-size: 13px; }
+.heatmap { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.heat { padding: 8px; background: #0c1015; border: 1px solid var(--line); }
+.heat.up { background: rgba(61, 190, 140, 0.08); }
+.heat.down { background: rgba(226, 91, 91, 0.08); }
+.heat span { display: block; color: var(--muted); font-size: 11px; }
+
+.chain-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.chain-card { padding: 10px; background: #0c1015; }
+.summary { color: var(--muted); font-size: 12px; line-height: 1.45; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { padding: 5px 4px; text-align: right; border-bottom: 1px solid #18202a; }
+th { color: var(--muted); font-weight: 500; }
+.strike { text-align: center; color: var(--gold); }
+tr.atm { background: rgba(212, 176, 106, 0.06); }
+.buildup { display: grid; gap: 4px; margin-top: 8px; color: var(--muted); font-size: 11px; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.filters button {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  padding: 5px 9px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.filters button.active { color: var(--text); border-color: var(--gold); }
+.signal-list, .event-list { display: grid; gap: 10px; }
+.signal, .event { padding: 12px; background: #0c1015; }
+.dir { margin-left: 8px; font-size: 11px; letter-spacing: 0.08em; }
+.dir.call, .dir.long { color: var(--up); }
+.dir.put, .dir.short { color: var(--down); }
+.signal-meta, .breakdown, .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.signal-meta { margin-bottom: 2px; }
+.reasons { margin: 8px 0 0; padding-left: 16px; color: #c5d0dc; font-size: 12px; }
+.event p { margin: 8px 0; color: #c5d0dc; font-size: 13px; line-height: 1.45; }
+.impact { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+.impact.high { color: var(--down); }
+.impact.medium { color: var(--gold); }
+.chips span { border: 1px solid var(--line); padding: 2px 6px; }
+.empty, .banner { padding: 16px; color: var(--muted); border: 1px dashed var(--line); }
+.banner { margin-bottom: 12px; color: var(--gold); }
+
+@media (max-width: 1180px) {
+  .strip, .grid, .chain-wrap, .split, .heatmap, .breadth-stats { grid-template-columns: 1fr 1fr; }
+  .span-4, .span-5, .span-7, .span-8 { grid-column: span 2; }
+}
+@media (max-width: 720px) {
+  .strip, .grid, .chain-wrap, .split, .heatmap, .levels, .kv-grid, .breadth-stats { grid-template-columns: 1fr; }
+  .span-4, .span-5, .span-7, .span-8 { grid-column: span 1; }
+}
