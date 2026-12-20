@@ -290,6 +290,7 @@ export interface AppNotification {
 export interface DashboardSnapshot {
   generated_at: string;
   data_status: DataStatus;
+  data_reason?: string;
   regime: MarketRegime;
   regime_detail: string;
   market_strip: MarketStripItem[];

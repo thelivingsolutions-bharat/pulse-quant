@@ -57,12 +57,13 @@ async def health():
     return {
         "ok": True,
         "service": "pulse-quant",
-        "demo_mode": settings.demo_mode or not settings.upstox_configured,
+        "demo_mode": getattr(engine.provider, "status", "demo") != "live",
         "data_status": getattr(engine.provider, "status", "demo"),
+        "data_reason": getattr(engine.provider, "status_reason", "Demo simulation data"),
+        "upstox_configured": settings.upstox_configured,
         "persistence": store.backend,
         "telegram": settings.telegram_configured,
         "scans": engine.scan_count,
-        "last_error": engine.last_error,
     }
 
 

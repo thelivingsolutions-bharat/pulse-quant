@@ -186,6 +186,7 @@ class ScanEngine:
 
             signals.sort(key=lambda s: s.confluence_score, reverse=True)
             data_status = DataStatus.LIVE if getattr(self.provider, "status", "demo") == "live" else DataStatus.DEMO
+            data_reason = getattr(self.provider, "status_reason", "Demo simulation data")
             plan = await generate_trading_plan(
                 provider=self.provider,
                 flow_provider=self.flow_provider,
@@ -201,6 +202,7 @@ class ScanEngine:
             snapshot = DashboardSnapshot(
                 generated_at=datetime.now(timezone.utc),
                 data_status=data_status,
+                data_reason=data_reason,
                 regime=regime,
                 regime_detail=regime_detail,
                 market_strip=[

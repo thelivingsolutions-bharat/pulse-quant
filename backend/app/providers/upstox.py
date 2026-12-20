@@ -56,22 +56,45 @@ class RateLimiter:
             self._hits.append(time.monotonic())
 
 
+def safe_upstox_reason(exc: Exception | None = None, status_code: int | None = None) -> str:
+    if status_code in {401, 403}:
+        return "Upstox rejected the API key"
+    if status_code == 429:
+        return "Upstox rate limited the request"
+    if isinstance(exc, httpx.TimeoutException):
+        return "Upstox request timed out"
+    if isinstance(exc, PermissionError):
+        return "Upstox rejected the API key"
+    return "Upstox request failed; using demo data"
+
+
 class UpstoxMarketDataProvider(MarketDataProvider):
-    status = "live"
+    status = "demo"
+    status_reason = "Waiting for first Upstox quote"
 
     def __init__(self, settings: Settings, fallback: Optional[DemoMarketDataProvider] = None) -> None:
         self.settings = settings
         self.fallback = fallback or DemoMarketDataProvider()
         self.limiter = RateLimiter()
+        credential = settings.upstox_credential
         self._client = httpx.AsyncClient(
             base_url=settings.upstox_base_url.rstrip("/"),
             timeout=20.0,
             headers={
                 "Accept": "application/json",
-                "Authorization": f"Bearer {settings.upstox_access_token}",
+                "Authorization": f"Bearer {credential}",
+                "Api-Version": "2.0",
             },
         )
         self._instrument_cache: Dict[str, str] = dict(INDEX_INSTRUMENTS)
+
+    def mark_live(self) -> None:
+        self.status = "live"
+        self.status_reason = "Live Upstox quotes"
+
+    def mark_fallback(self, reason: str) -> None:
+        self.status = "demo"
+        self.status_reason = reason
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -96,13 +119,20 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 await self.limiter.acquire()
                 response = await self._client.get(path, params=params)
             if response.status_code in {401, 403}:
+                reason = safe_upstox_reason(status_code=response.status_code)
                 logger.error("Upstox auth failed (%s). Falling back to demo data.", response.status_code)
-                raise PermissionError("Upstox token invalid or expired")
+                self.mark_fallback(reason)
+                raise PermissionError(reason)
+            if response.status_code == 429:
+                self.mark_fallback(safe_upstox_reason(status_code=429))
             response.raise_for_status()
             payload = response.json()
+            self.mark_live()
             return payload.get("data", payload)
         except Exception as exc:
-            logger.warning("Upstox request failed for %s: %s", path, exc)
+            reason = safe_upstox_reason(exc, getattr(getattr(exc, "response", None), "status_code", None))
+            self.mark_fallback(reason)
+            logger.warning("Upstox request failed for %s: %s", path, reason)
             raise
 
     async def get_quote(self, symbol: str) -> Quote:
@@ -128,8 +158,9 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 volume=float(row.get("volume") or 0),
                 instrument_key=key,
             )
-        except Exception:
-            self.status = "demo"
+        except Exception as exc:
+            if self.status != "demo" or self.status_reason == "Waiting for first Upstox quote":
+                self.mark_fallback(safe_upstox_reason(exc))
             return await self.fallback.get_quote(symbol)
 
     async def get_quotes(self, symbols: List[str]) -> Dict[str, Quote]:
@@ -175,8 +206,9 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                     )
                 candles.sort(key=lambda c: c.ts)
             return candles[-limit:]
-        except Exception:
-            self.status = "demo"
+        except Exception as exc:
+            if self.status != "demo" or self.status_reason == "Waiting for first Upstox quote":
+                self.mark_fallback(safe_upstox_reason(exc))
             return await self.fallback.get_candles(symbol, timeframe, limit)
 
     async def get_previous_day(self, symbol: str) -> Dict[str, float]:
@@ -249,6 +281,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
             )
             snapshot.summary = summarize_chain(snapshot)
             return snapshot
-        except Exception:
-            self.status = "demo"
+        except Exception as exc:
+            if self.status != "demo" or self.status_reason == "Waiting for first Upstox quote":
+                self.mark_fallback(safe_upstox_reason(exc))
             return await self.fallback.get_option_chain(underlying)

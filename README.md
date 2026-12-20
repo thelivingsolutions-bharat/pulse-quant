@@ -42,7 +42,7 @@ npm run dev
 
 Open [http://localhost:5173](http://localhost:5173). The API health check is [http://localhost:8000/api/health](http://localhost:8000/api/health).
 
-With empty keys, `DEMO_MODE=true` keeps the full pipeline on simulated NSE/BSE/MCX data.
+With no Upstox key, the scanner stays on simulated NSE/BSE/MCX data. Setting only `UPSTOX_API_KEY` switches the desk to live mode and sends that key as the Bearer credential. `/api/health` and the dashboard status pill report whether live quotes succeeded or fell back to demo, without exposing the key.
 
 ### Single-process production serve
 
