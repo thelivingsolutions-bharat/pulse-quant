@@ -74,7 +74,11 @@ export function TradingPlanView({ plan }: { plan: TradingPlan }) {
       <section className="panel span-12 plan-hero">
         <header className="panel-head">
           <h2>Next-day / pre-market trading plan</h2>
-          <span className="muted">{plan.session_label} · {plan.plan_date}</span>
+          <span className="muted">
+            {plan.data_status === "eod" && plan.session_date
+              ? `Live (EOD / Market Closed) · EOD · ${plan.session_date}`
+              : `${plan.session_label} · ${plan.plan_date}`}
+          </span>
         </header>
         <p className="plan-headline">{plan.headline}</p>
         <div className="breadth-stats">

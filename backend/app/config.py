@@ -45,7 +45,12 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        origins = []
+        for item in self.cors_origins.split(","):
+            origin = item.strip()
+            if origin and origin != "*":
+                origins.append(origin)
+        return origins
 
     @property
     def upstox_credential(self) -> str:

@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.engine.scanner import get_engine
+from app.identity import require_viewer, require_viewer_ws
 from app.persistence.store import get_store
+from app.ratelimit import limit_expensive
 
 settings = get_settings()
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
@@ -34,14 +37,28 @@ async def lifespan(app: FastAPI):
     await engine.provider.close()
 
 
-app = FastAPI(title="Pulse Quant", version="1.0.0", lifespan=lifespan)
+def _docs_enabled() -> bool:
+    if os.environ.get("CURSOR_APP_ID") or os.environ.get("NODE_ENV", "").lower() == "production":
+        return False
+    return settings.app_env.lower() not in {"production", "prod"}
+
+
+_docs = _docs_enabled()
+app = FastAPI(
+    title="Pulse Quant",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
+)
 if settings.cors_origin_list:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization"],
     )
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -104,13 +121,13 @@ async def trading_plan():
 
 
 @app.post("/api/plan/generate")
-async def generate_plan():
+async def generate_plan(_: None = Depends(require_viewer), __: None = Depends(limit_expensive)):
     snapshot = await get_engine().scan_once()
     return {"ok": True, "plan_date": snapshot.trading_plan.plan_date if snapshot.trading_plan else None, "plan": snapshot.trading_plan}
 
 
 @app.post("/api/plan/alert")
-async def alert_plan():
+async def alert_plan(_: None = Depends(require_viewer), __: None = Depends(limit_expensive)):
     snapshot = await get_engine().ensure_fresh()
     plan = snapshot.trading_plan
     sent = await engine.alerter.dispatch_trading_plan(plan)
@@ -132,7 +149,7 @@ async def list_notifications(unread: bool = Query(default=False), category: Opti
 
 
 @app.post("/api/notifications/{notification_id}/read")
-async def mark_notification_read(notification_id: str):
+async def mark_notification_read(notification_id: str, _: None = Depends(require_viewer)):
     note = await get_engine().notifications.mark_read(notification_id)
     if note is None:
         return {"ok": False, "error": "not_found"}
@@ -140,25 +157,27 @@ async def mark_notification_read(notification_id: str):
 
 
 @app.post("/api/notifications/read-all")
-async def mark_all_notifications_read():
+async def mark_all_notifications_read(_: None = Depends(require_viewer)):
     count = await get_engine().notifications.mark_all_read()
     return {"ok": True, "marked": count, "unread_count": 0}
 
 
 @app.post("/api/scan")
-async def trigger_scan():
+async def trigger_scan(_: None = Depends(require_viewer), __: None = Depends(limit_expensive)):
     snapshot = await get_engine().ensure_fresh(force=True, wait_seconds=40.0)
     return snapshot
 
 
 @app.post("/api/journal")
-async def journal(signal_id: str, outcome: str, pnl: float = 0.0, notes: str = ""):
+async def journal(signal_id: str, outcome: str, pnl: float = 0.0, notes: str = "", _: None = Depends(require_viewer)):
     row = await get_store().journal_outcome(signal_id, outcome, pnl, notes)
     return row
 
 
 @app.websocket("/ws/live")
 async def live_feed(ws: WebSocket):
+    if not await require_viewer_ws(ws):
+        return
     await ws.accept()
     engine = get_engine()
     try:

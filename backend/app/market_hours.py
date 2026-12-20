@@ -22,6 +22,12 @@ def is_cash_market_open(now: datetime | None = None) -> bool:
     return (9 * 60 + 15) <= minutes < (15 * 60 + 30)
 
 
+def session_date_label(now: datetime | None = None) -> str:
+    current = now_ist(now)
+    day = current.date() if is_cash_market_open(current) else last_completed_session_date(current)
+    return f"{day.day} {day.strftime('%b')}"
+
+
 def last_completed_session_date(now: datetime | None = None):
     current = now_ist(now)
     day = current.date()
