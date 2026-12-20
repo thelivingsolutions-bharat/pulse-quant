@@ -34,12 +34,23 @@ def test_upstox_client_uses_api_key_as_bearer():
 
 
 def test_safe_reason_never_includes_secret_or_traceback():
-    reason = safe_upstox_reason(PermissionError("Bearer super-secret-key exploded"))
-    assert reason == "Upstox rejected the API key"
+    reason = safe_upstox_reason(PermissionError("Bearer super-secret-key exploded"), secret="super-secret-key")
+    assert reason == "Upstox HTTP 401: Invalid token"
     assert "super-secret-key" not in reason
     assert "Traceback" not in reason
     timeout = safe_upstox_reason(httpx.TimeoutException("timed out"))
-    assert timeout == "Upstox request timed out"
+    assert timeout == "Upstox timeout"
+
+
+def test_http_error_reason_includes_status_and_upstox_code():
+    response = httpx.Response(
+        401,
+        json={"status": "error", "errors": [{"errorCode": "UDAPI100050", "message": "Invalid token used to access API"}]},
+        request=httpx.Request("GET", "https://api.upstox.com/v2/market-quote/ltp"),
+    )
+    reason = safe_upstox_reason(response=response, secret="super-secret-key")
+    assert reason == "Upstox HTTP 401 (UDAPI100050): Invalid token used to access API"
+    assert "super-secret-key" not in reason
 
 
 @pytest.mark.asyncio
@@ -55,6 +66,6 @@ async def test_failed_live_quote_falls_back_with_safe_reason(monkeypatch):
     quote = await provider.get_quote("NIFTY")
     assert quote.ltp > 0
     assert provider.status == "demo"
-    assert provider.status_reason == "Upstox rejected the API key"
+    assert provider.status_reason == "Upstox HTTP 401: Invalid token"
     assert "single-key-token" not in provider.status_reason
     await provider.close()

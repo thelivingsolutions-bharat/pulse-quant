@@ -41,3 +41,10 @@ def test_startup_with_upstox_key_does_not_block(live_key_client):
     snapshot = client.get("/api/snapshot").json()
     assert snapshot["market_strip"]
     assert snapshot["trading_plan"]
+    assert "Waiting for Upstox" not in (snapshot.get("data_reason") or "")
+    assert "invalid-test-key" not in str(snapshot)
+    health = client.get("/api/health").json()
+    assert health["upstox_configured"] is True
+    assert health["last_attempt_ist"]
+    assert "Waiting for Upstox" not in (health.get("data_reason") or "")
+    assert "invalid-test-key" not in str(health)

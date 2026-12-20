@@ -186,7 +186,24 @@ INDEX_INSTRUMENTS = {
     "INDIAVIX": "NSE_INDEX|India VIX",
     "FINNIFTY": "NSE_INDEX|Nifty Fin Service",
     "NIFTYIT": "NSE_INDEX|Nifty IT",
-    "CRUDEOIL": "MCX_FO|CRUDEOIL",
+    "BANK": "NSE_INDEX|Nifty Bank",
+    "IT": "NSE_INDEX|Nifty IT",
+    "FINSERVICE": "NSE_INDEX|Nifty Fin Service",
+    "PHARMA": "NSE_INDEX|Nifty Pharma",
+    "AUTO": "NSE_INDEX|Nifty Auto",
+    "METAL": "NSE_INDEX|Nifty Metal",
+    "ENERGY": "NSE_INDEX|Nifty Energy",
+    "FMCG": "NSE_INDEX|Nifty FMCG",
+    "REALTY": "NSE_INDEX|Nifty Realty",
+    "INFRA": "NSE_INDEX|Nifty Infra",
+    "MEDIA": "NSE_INDEX|Nifty Media",
+    "PSUBANK": "NSE_INDEX|Nifty PSU Bank",
+}
+
+# Universe labels that no longer match the current NSE trading symbol.
+SYMBOL_ALIASES = {
+    "TATAMOTORS": "TMPV",
+    "LTIM": "LTM",
 }
 
 DISPLAY_NAMES = {

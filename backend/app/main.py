@@ -51,13 +51,16 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 async def health():
     engine = get_engine()
     store = get_store()
+    snapshot = await engine.ensure_fresh(wait_seconds=6.0)
+    status = snapshot.data_status.value if hasattr(snapshot.data_status, "value") else str(snapshot.data_status)
     return {
         "ok": True,
         "service": "pulse-quant",
-        "demo_mode": getattr(engine.provider, "status", "demo") == "demo",
-        "data_status": getattr(engine.provider, "status", "demo"),
-        "data_reason": getattr(engine.provider, "status_reason", "Demo simulation data"),
-        "upstox_configured": settings.upstox_configured,
+        "demo_mode": status == "demo",
+        "data_status": status,
+        "data_reason": snapshot.data_reason,
+        "upstox_configured": engine.settings.upstox_configured,
+        "last_attempt_ist": engine.last_attempt_ist(),
         "persistence": store.backend,
         "telegram": settings.telegram_configured,
         "scans": engine.scan_count,
@@ -144,8 +147,8 @@ async def mark_all_notifications_read():
 
 @app.post("/api/scan")
 async def trigger_scan():
-    snapshot = await get_engine().scan_once()
-    return {"ok": True, "signals": len(snapshot.signals), "generated_at": snapshot.generated_at}
+    snapshot = await get_engine().ensure_fresh(force=True, wait_seconds=40.0)
+    return snapshot
 
 
 @app.post("/api/journal")
