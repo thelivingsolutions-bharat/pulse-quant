@@ -189,10 +189,21 @@ export interface DealScore {
   summary: string;
 }
 
+export interface PlanReasoning {
+  thesis: string;
+  confluence_score: number;
+  breakdown: Record<string, number>;
+  technical: string[];
+  options: string[];
+  context: string[];
+  execution: Record<string, string | number>;
+}
+
 export interface IndexGamePlan {
   instrument: string;
   display_name: string;
   primary_bias: string;
+  spot?: number;
   bullish_above: number;
   bearish_below: number;
   support_zones: number[];
@@ -202,9 +213,31 @@ export interface IndexGamePlan {
   strike_focus: string;
   expected_range_low: number;
   expected_range_high: number;
+  call_wall?: number;
+  put_wall?: number;
+  max_pain?: number;
+  pcr?: number;
   catalysts: string[];
   event_risk: boolean;
   rationale: string[];
+  reasoning?: PlanReasoning | null;
+}
+
+export interface FnoPlan {
+  id: string;
+  kind: string;
+  instrument: string;
+  display_name: string;
+  direction: string;
+  contract: string;
+  buildup: string;
+  pcr: number;
+  iv_note: string;
+  trigger: number;
+  stop_loss: number;
+  target_1: number;
+  target_2: number;
+  reasoning?: PlanReasoning | null;
 }
 
 export interface ConvictionBreakdown {
@@ -228,6 +261,7 @@ export interface ConvictionStock {
   stop_loss: number;
   target_1: number;
   target_2: number;
+  target_3?: number;
   option_setup: string;
   deal_setup: string;
   sector: string;
@@ -236,6 +270,7 @@ export interface ConvictionStock {
   event_risk: boolean;
   breakdown: ConvictionBreakdown;
   rationale: string[];
+  reasoning?: PlanReasoning | null;
 }
 
 export interface WatchlistStock {
@@ -265,6 +300,7 @@ export interface TradingPlan {
   bulk_deals: BulkBlockDeal[];
   deal_scores: DealScore[];
   index_plans: IndexGamePlan[];
+  fno_plans?: FnoPlan[];
   watchlist: WatchlistStock[];
   conviction_book: ConvictionStock[];
   bullish_for_tomorrow: ConvictionStock[];

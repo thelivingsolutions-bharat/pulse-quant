@@ -141,10 +141,16 @@ async def test_trading_plan_generation_includes_bullish_lists():
         sensex_chain=await provider.get_option_chain("SENSEX"),
     )
     assert plan.index_plans
-    assert {row.instrument for row in plan.index_plans} == {"NIFTY", "SENSEX", "CRUDEOIL"}
+    assert {row.instrument for row in plan.index_plans} == {"NIFTY", "SENSEX", "BANKNIFTY", "CRUDEOIL"}
+    assert all(row.spot > 0 and row.reasoning and row.reasoning.technical for row in plan.index_plans)
+    assert plan.fno_plans
+    assert {row.instrument for row in plan.fno_plans if row.kind == "index"} == {"NIFTY", "SENSEX", "BANKNIFTY", "CRUDEOIL"}
+    assert any(row.kind == "stock" for row in plan.fno_plans)
+    assert all(row.reasoning and row.reasoning.execution for row in plan.fno_plans)
     assert plan.institutional_bias.regime
     assert plan.bulk_deals
-    assert plan.conviction_book
+    assert len(plan.conviction_book) >= 15
+    assert all(row.reasoning and row.reasoning.thesis for row in plan.conviction_book)
     assert plan.bullish_for_tomorrow == plan.highly_bullish + plan.bullish
     for row in plan.bullish_for_tomorrow:
         assert row.tier in {TIER_HIGHLY_BULLISH, TIER_BULLISH}
