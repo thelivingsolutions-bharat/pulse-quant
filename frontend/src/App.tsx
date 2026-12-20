@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchDashboard, fetchNotifications, liveSocketUrl, markAllNotificationsRead, markNotificationRead } from "./api";
+import { fetchDashboard, fetchNotifications, liveSocketUrl, markAllNotificationsRead, markNotificationRead, refreshScan } from "./api";
 import {
   desktopEnabled,
   ensureDesktopPermission,
@@ -33,6 +33,7 @@ export default function App() {
   const [desktopOn, setDesktopOn] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
   const [desktopHint, setDesktopHint] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const seenIds = useRef<Set<string>>(new Set());
   const primed = useRef(false);
 
@@ -95,7 +96,7 @@ export default function App() {
           setError(null);
         })
         .catch(() => undefined);
-    }, 15000);
+    }, 3000);
 
     const notePoll = window.setInterval(() => {
       fetchNotifications()
@@ -181,6 +182,24 @@ export default function App() {
           {data.data_reason ? <span className="muted tiny data-reason">{data.data_reason}</span> : null}
           <span className={`status-pill ${connected ? "live" : "demo"}`}>{connected ? "STREAM" : "POLL"}</span>
           <span className="clock">{fmtTime(data.generated_at)} IST</span>
+          <button
+            className="bell"
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                const snapshot = await refreshScan();
+                setData(snapshot);
+                setError(null);
+              } catch (err) {
+                setError(err instanceof Error ? err.message : "Refresh failed");
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          >
+            {refreshing ? "Refreshing" : "Refresh"}
+          </button>
           <button className="bell" onClick={() => setCenterOpen(true)} aria-label="Open notifications">
             Bell
             {unread > 0 ? <span className="bell-badge">{unread > 99 ? "99+" : unread}</span> : null}

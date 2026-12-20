@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
+import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -27,23 +29,30 @@ from app.engine.options import (
 from app.models import Candle, OptionChainSnapshot, OptionStrike, Quote
 from app.providers.base import MarketDataProvider
 from app.providers.demo import DemoMarketDataProvider
-from app.universe import DISPLAY_NAMES, INDEX_INSTRUMENTS, NIFTY_50
+from app.universe import DISPLAY_NAMES, INDEX_INSTRUMENTS, NIFTY_50, SYMBOL_ALIASES
 
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
 
-UPSTOX_INTERVAL = {
+V3_CANDLE = {
+    "1m": ("minutes", "1"),
+    "3m": ("minutes", "3"),
+    "5m": ("minutes", "5"),
+    "15m": ("minutes", "15"),
+    "30m": ("minutes", "30"),
+    "1d": ("days", "1"),
+}
+V2_CANDLE = {
     "1m": "1minute",
-    "3m": "3minute",
-    "5m": "5minute",
-    "15m": "15minute",
     "30m": "30minute",
     "1d": "day",
 }
+INSTRUMENT_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
+WAITING_REASON = "Waiting for first Upstox quote"
 
 
 class RateLimiter:
-    def __init__(self, max_calls: int = 8, period: float = 1.0) -> None:
+    def __init__(self, max_calls: int = 10, period: float = 1.0) -> None:
         self.max_calls = max_calls
         self.period = period
         self._hits: List[float] = []
@@ -59,39 +68,98 @@ class RateLimiter:
             self._hits.append(time.monotonic())
 
 
-def safe_upstox_reason(exc: Exception | None = None, status_code: int | None = None) -> str:
-    if status_code in {401, 403}:
-        return "Upstox rejected the API key"
-    if status_code == 429:
-        return "Upstox rate limited the request"
+def _sanitize_message(message: str, secret: str = "") -> str:
+    cleaned = " ".join(str(message).split())
+    if secret and secret in cleaned:
+        cleaned = cleaned.replace(secret, "[redacted]")
+    cleaned = cleaned.replace("Bearer ", "")
+    return cleaned[:180]
+
+
+def reason_from_response(response: httpx.Response, secret: str = "") -> str:
+    status = response.status_code
+    code = ""
+    message = ""
+    try:
+        payload = response.json()
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if isinstance(errors, list) and errors:
+            first = errors[0] if isinstance(errors[0], dict) else {}
+            code = str(first.get("errorCode") or first.get("error_code") or "")
+            message = str(first.get("message") or "")
+        elif isinstance(payload, dict):
+            message = str(payload.get("message") or payload.get("error") or "")
+    except Exception:
+        message = ""
+    message = _sanitize_message(message, secret)
+    if status in {401, 403} and not message:
+        message = "Invalid token"
+    if code and message:
+        return f"Upstox HTTP {status} ({code}): {message}"
+    if message:
+        return f"Upstox HTTP {status}: {message}"
+    if status:
+        return f"Upstox HTTP {status}"
+    return "Upstox request failed"
+
+
+def safe_upstox_reason(
+    exc: Exception | None = None,
+    status_code: int | None = None,
+    response: httpx.Response | None = None,
+    secret: str = "",
+) -> str:
+    if response is not None:
+        return reason_from_response(response, secret)
     if isinstance(exc, httpx.TimeoutException):
-        return "Upstox request timed out"
+        return "Upstox timeout"
+    if isinstance(exc, httpx.ConnectError):
+        return "Upstox connection failed"
+    if status_code:
+        if status_code in {401, 403}:
+            return f"Upstox HTTP {status_code}: Invalid token"
+        return f"Upstox HTTP {status_code}"
     if isinstance(exc, PermissionError):
-        return "Upstox rejected the API key"
-    return "Upstox request failed; using demo data"
+        text = _sanitize_message(str(exc), secret)
+        if text.startswith("Upstox HTTP"):
+            return text
+        return "Upstox HTTP 401: Invalid token"
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        return reason_from_response(exc.response, secret)
+    return "Upstox request failed"
 
 
 class UpstoxMarketDataProvider(MarketDataProvider):
     status = "demo"
-    status_reason = "Waiting for first Upstox quote"
+    status_reason = WAITING_REASON
 
     def __init__(self, settings: Settings, fallback: Optional[DemoMarketDataProvider] = None) -> None:
         self.settings = settings
         self.fallback = fallback or DemoMarketDataProvider()
         self.limiter = RateLimiter()
-        credential = settings.upstox_credential
+        self._secret = settings.upstox_credential
         self._client = httpx.AsyncClient(
             base_url=settings.upstox_base_url.rstrip("/"),
             timeout=httpx.Timeout(6.0, connect=3.0),
             headers={
                 "Accept": "application/json",
-                "Authorization": f"Bearer {credential}",
+                "Authorization": f"Bearer {self._secret}",
                 "Api-Version": "2.0",
             },
         )
         self._instrument_cache: Dict[str, str] = dict(INDEX_INSTRUMENTS)
+        self._candle_cache: Dict[Tuple[str, str, str], Tuple[float, List[Candle]]] = {}
+        self._candle_ok: Dict[Tuple[str, str], bool] = {}
+        self.real_quotes: set[str] = set()
+        self._auth_ok = False
+        self._circuit_open = False
+        self._prepared = False
+        self._prepare_lock = asyncio.Lock()
+        self._candle_sem = asyncio.Semaphore(6)
 
     def mark_live(self) -> None:
+        if self._circuit_open:
+            return
         if is_cash_market_open():
             self.status = "live"
             self.status_reason = "Live Upstox quotes"
@@ -106,38 +174,116 @@ class UpstoxMarketDataProvider(MarketDataProvider):
     async def close(self) -> None:
         await self._client.aclose()
 
+    async def prepare(self) -> None:
+        async with self._prepare_lock:
+            if self._prepared:
+                return
+            await self._load_instruments()
+            await self._probe_auth()
+            self._prepared = True
+
+    async def _load_instruments(self) -> None:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0)) as client:
+                response = await client.get(INSTRUMENT_MASTER_URL)
+                response.raise_for_status()
+            rows = json.loads(gzip.decompress(response.content))
+        except Exception as exc:
+            logger.warning("Upstox instrument master unavailable: %s", type(exc).__name__)
+            return
+
+        equity: Dict[str, str] = {}
+        crude: List[Tuple[datetime, str]] = []
+        today = datetime.now(IST).date()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            segment = row.get("segment")
+            key = row.get("instrument_key")
+            symbol = row.get("trading_symbol")
+            if segment == "NSE_EQ" and symbol and key:
+                equity[str(symbol)] = str(key)
+            if (
+                segment == "MCX_FO"
+                and row.get("instrument_type") == "FUT"
+                and str(symbol or "").startswith("CRUDEOIL FUT")
+                and key
+                and row.get("expiry")
+            ):
+                expiry = datetime.fromtimestamp(float(row["expiry"]) / 1000, IST)
+                if expiry.date() >= today:
+                    crude.append((expiry, str(key)))
+        for symbol in NIFTY_50:
+            lookup = SYMBOL_ALIASES.get(symbol, symbol)
+            if lookup in equity:
+                self._instrument_cache[symbol] = equity[lookup]
+            elif symbol in equity:
+                self._instrument_cache[symbol] = equity[symbol]
+        if crude:
+            crude.sort(key=lambda item: item[0])
+            self._instrument_cache["CRUDEOIL"] = crude[0][1]
+
+    async def _probe_auth(self) -> None:
+        try:
+            await self.limiter.acquire()
+            response = await self._client.get(
+                "/v2/market-quote/ltp",
+                params={"instrument_key": "NSE_INDEX|Nifty 50"},
+            )
+        except Exception as exc:
+            self._auth_ok = False
+            self._circuit_open = True
+            self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
+            return
+        if response.status_code >= 400:
+            self._auth_ok = False
+            self._circuit_open = True
+            self.mark_fallback(reason_from_response(response, self._secret))
+            return
+        self._auth_ok = True
+        self._circuit_open = False
+        self.mark_live()
+
     def instrument_key(self, symbol: str) -> str:
         if symbol in self._instrument_cache:
             return self._instrument_cache[symbol]
         if symbol in NIFTY_50:
-            key = f"NSE_EQ|{symbol}"
-            self._instrument_cache[symbol] = key
-            return key
+            return f"NSE_EQ|{SYMBOL_ALIASES.get(symbol, symbol)}"
         return symbol
 
     async def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if self._circuit_open:
+            raise PermissionError(self.status_reason)
         await self.limiter.acquire()
         try:
             response = await self._client.get(path, params=params)
             if response.status_code == 429:
                 retry_after = float(response.headers.get("Retry-After", "1.5"))
-                logger.warning("Upstox rate limited, sleeping %.2fs", retry_after)
-                await asyncio.sleep(retry_after)
+                logger.warning("Upstox rate limited, sleeping %.2fs", min(retry_after, 2.0))
+                await asyncio.sleep(min(retry_after, 2.0))
                 await self.limiter.acquire()
                 response = await self._client.get(path, params=params)
-            if response.status_code in {401, 403}:
-                reason = safe_upstox_reason(status_code=response.status_code)
-                logger.error("Upstox auth failed (%s). Falling back to demo data.", response.status_code)
+            if response.status_code >= 400:
+                reason = reason_from_response(response, self._secret)
+                if response.status_code in {401, 403}:
+                    self._circuit_open = True
+                    self._auth_ok = False
                 self.mark_fallback(reason)
+                logger.warning("Upstox request failed for %s: %s", path, reason)
                 raise PermissionError(reason)
-            if response.status_code == 429:
-                self.mark_fallback(safe_upstox_reason(status_code=429))
-            response.raise_for_status()
             payload = response.json()
             self.mark_live()
             return payload.get("data", payload)
+        except PermissionError:
+            raise
         except Exception as exc:
-            reason = safe_upstox_reason(exc, getattr(getattr(exc, "response", None), "status_code", None))
+            response = getattr(exc, "response", None)
+            reason = safe_upstox_reason(
+                exc,
+                getattr(response, "status_code", None),
+                response if isinstance(response, httpx.Response) else None,
+                self._secret,
+            )
             self.mark_fallback(reason)
             logger.warning("Upstox request failed for %s: %s", path, reason)
             raise
@@ -164,20 +310,26 @@ class UpstoxMarketDataProvider(MarketDataProvider):
 
     async def _eod_quote(self, symbol: str) -> Quote:
         daily = await self.get_candles(symbol, "1d", 5)
-        if self.status == "demo" or not daily:
+        if not daily or not self._candle_ok.get((symbol, "1d")):
             raise ValueError(self.status_reason or "no historical candles")
         session = daily[-1]
         prev_close = daily[-2].close if len(daily) >= 2 else session.open
-        self.mark_live()
         return self._quote_from_candle(symbol, session, prev_close)
 
     async def get_quote(self, symbol: str) -> Quote:
+        if self._circuit_open:
+            self.real_quotes.discard(symbol)
+            return await self.fallback.get_quote(symbol)
         if not is_cash_market_open():
             try:
-                return await self._eod_quote(symbol)
+                quote_row = await self._eod_quote(symbol)
+                self.real_quotes.add(symbol)
+                self.mark_live()
+                return quote_row
             except Exception as exc:
-                if self.status not in {"demo", "eod"} or self.status_reason == "Waiting for first Upstox quote":
-                    self.mark_fallback(safe_upstox_reason(exc))
+                self.real_quotes.discard(symbol)
+                if not str(self.status_reason).startswith("Upstox"):
+                    self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
                 return await self.fallback.get_quote(symbol)
         try:
             key = self.instrument_key(symbol)
@@ -187,7 +339,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
             ltp = float(row.get("last_price") or row.get("ltp") or 0)
             prev = float(ohlc.get("close") or row.get("close") or ltp)
             change = ltp - prev
-            return Quote(
+            quote_row = Quote(
                 symbol=symbol,
                 name=DISPLAY_NAMES.get(symbol, symbol),
                 ltp=ltp,
@@ -201,9 +353,12 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 volume=float(row.get("volume") or 0),
                 instrument_key=key,
             )
+            self.real_quotes.add(symbol)
+            return quote_row
         except Exception as exc:
-            if self.status != "demo" or self.status_reason == "Waiting for first Upstox quote":
-                self.mark_fallback(safe_upstox_reason(exc))
+            self.real_quotes.discard(symbol)
+            if not str(self.status_reason).startswith("Upstox"):
+                self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
             return await self.fallback.get_quote(symbol)
 
     async def get_quotes(self, symbols: List[str]) -> Dict[str, Quote]:
@@ -216,65 +371,73 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         pairs = await asyncio.gather(*(one(symbol) for symbol in symbols))
         return dict(pairs)
 
-    async def get_candles(self, symbol: str, timeframe: str, limit: int = 120) -> List[Candle]:
-        try:
-            key = self._encode_key(symbol)
-            interval = UPSTOX_INTERVAL.get(timeframe, "5minute")
-            to_date = datetime.now(IST).date() if is_cash_market_open() else last_completed_session_date()
-            from_date = to_date - timedelta(days=10 if timeframe != "1d" else 40)
-            path = f"/v2/historical-candle/{key}/{interval}/{to_date.isoformat()}/{from_date.isoformat()}"
-            try:
-                data = await self._get(path)
-            except Exception:
-                if timeframe == "15m":
-                    data = await self._get(
-                        f"/v3/historical-candle/{key}/minutes/15/{to_date.isoformat()}/{from_date.isoformat()}"
-                    )
-                elif timeframe == "1d":
-                    data = await self._get(
-                        f"/v3/historical-candle/{key}/days/1/{to_date.isoformat()}/{from_date.isoformat()}"
-                    )
-                else:
-                    raise
-            rows = data.get("candles", [])
-            candles: List[Candle] = []
-            for row in rows:
-                candles.append(
-                    Candle(
-                        ts=datetime.fromisoformat(row[0]),
-                        open=float(row[1]),
-                        high=float(row[2]),
-                        low=float(row[3]),
-                        close=float(row[4]),
-                        volume=float(row[5] if len(row) > 5 else 0),
-                    )
+    def _parse_candles(self, rows: List[Any]) -> List[Candle]:
+        candles: List[Candle] = []
+        for row in rows:
+            candles.append(
+                Candle(
+                    ts=datetime.fromisoformat(row[0]),
+                    open=float(row[1]),
+                    high=float(row[2]),
+                    low=float(row[3]),
+                    close=float(row[4]),
+                    volume=float(row[5] if len(row) > 5 else 0),
                 )
-            candles.sort(key=lambda c: c.ts)
-            if len(candles) < 20 and is_cash_market_open():
-                intra = await self._get(f"/v2/historical-candle/intraday/{key}/{interval}")
-                for row in intra.get("candles", []):
-                    candles.append(
-                        Candle(
-                            ts=datetime.fromisoformat(row[0]),
-                            open=float(row[1]),
-                            high=float(row[2]),
-                            low=float(row[3]),
-                            close=float(row[4]),
-                            volume=float(row[5] if len(row) > 5 else 0),
-                        )
-                    )
-                candles.sort(key=lambda c: c.ts)
-            return candles[-limit:]
-        except Exception as exc:
-            if self.status != "demo" or self.status_reason == "Waiting for first Upstox quote":
-                self.mark_fallback(safe_upstox_reason(exc))
+            )
+        candles.sort(key=lambda c: c.ts)
+        return candles
+
+    async def get_candles(self, symbol: str, timeframe: str, limit: int = 120) -> List[Candle]:
+        if self._circuit_open:
+            self._candle_ok[(symbol, timeframe)] = False
             return await self.fallback.get_candles(symbol, timeframe, limit)
+        to_date = datetime.now(IST).date() if is_cash_market_open() else last_completed_session_date()
+        cache_key = (symbol, timeframe, to_date.isoformat())
+        cached = self._candle_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < 90:
+            self._candle_ok[(symbol, timeframe)] = True
+            return cached[1][-limit:]
+        async with self._candle_sem:
+            cached = self._candle_cache.get(cache_key)
+            if cached and time.monotonic() - cached[0] < 90:
+                self._candle_ok[(symbol, timeframe)] = True
+                return cached[1][-limit:]
+            try:
+                key = self._encode_key(symbol)
+                unit, interval = V3_CANDLE.get(timeframe, ("minutes", "5"))
+                from_date = to_date - timedelta(days=10 if timeframe != "1d" else 40)
+                path = f"/v3/historical-candle/{key}/{unit}/{interval}/{to_date.isoformat()}/{from_date.isoformat()}"
+                try:
+                    data = await self._get(path)
+                except Exception:
+                    v2_interval = V2_CANDLE.get(timeframe)
+                    if not v2_interval or self._circuit_open:
+                        raise
+                    data = await self._get(
+                        f"/v2/historical-candle/{key}/{v2_interval}/{to_date.isoformat()}/{from_date.isoformat()}"
+                    )
+                rows = data.get("candles", []) if isinstance(data, dict) else []
+                candles = self._parse_candles(rows)
+                if len(candles) < 20 and is_cash_market_open() and timeframe in V2_CANDLE:
+                    intra = await self._get(f"/v2/historical-candle/intraday/{key}/{V2_CANDLE[timeframe]}")
+                    candles.extend(self._parse_candles(intra.get("candles", []) if isinstance(intra, dict) else []))
+                    candles.sort(key=lambda c: c.ts)
+                if not candles:
+                    raise ValueError("empty historical candles")
+                self._candle_ok[(symbol, timeframe)] = True
+                self._candle_cache[cache_key] = (time.monotonic(), candles)
+                self.mark_live()
+                return candles[-limit:]
+            except Exception as exc:
+                self._candle_ok[(symbol, timeframe)] = False
+                if not str(self.status_reason).startswith("Upstox"):
+                    self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
+                return await self.fallback.get_candles(symbol, timeframe, limit)
 
     async def get_previous_day(self, symbol: str) -> Dict[str, float]:
         candles = await self.get_candles(symbol, "1d", 5)
-        if not candles:
+        if not candles or not self._candle_ok.get((symbol, "1d")):
             return await self.fallback.get_previous_day(symbol)
-        # After the close or on a weekend, the latest daily bar is the last completed session.
         if is_cash_market_open() and len(candles) >= 2:
             prev = candles[-2]
         else:
@@ -282,6 +445,8 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         return {"high": prev.high, "low": prev.low, "close": prev.close, "open": prev.open}
 
     async def get_option_chain(self, underlying: str) -> OptionChainSnapshot:
+        if self._circuit_open:
+            return await self.fallback.get_option_chain(underlying)
         try:
             key = self.instrument_key(underlying)
             quote = await self.get_quote(underlying)
@@ -345,6 +510,6 @@ class UpstoxMarketDataProvider(MarketDataProvider):
             snapshot.summary = summarize_chain(snapshot)
             return snapshot
         except Exception as exc:
-            if self.status != "demo" or self.status_reason == "Waiting for first Upstox quote":
-                self.mark_fallback(safe_upstox_reason(exc))
+            if not str(self.status_reason).startswith("Upstox"):
+                self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
             return await self.fallback.get_option_chain(underlying)

@@ -37,6 +37,7 @@ async def test_closed_market_uses_real_eod_candles_not_demo(monkeypatch):
 
     async def fake_candles(symbol, timeframe, limit=120):
         provider.mark_live()
+        provider._candle_ok[(symbol, timeframe)] = True
         return daily[-limit:]
 
     monkeypatch.setattr(provider, "get_candles", fake_candles)

@@ -10,6 +10,14 @@ export async function fetchDashboard(): Promise<DashboardSnapshot> {
   return response.json();
 }
 
+export async function refreshScan(): Promise<DashboardSnapshot> {
+  const response = await fetch(`${API_BASE}/api/scan`, { method: "POST" });
+  if (!response.ok) {
+    throw new Error(`Refresh failed (${response.status})`);
+  }
+  return response.json();
+}
+
 export async function fetchNotifications(): Promise<{ notifications: AppNotification[]; unread_count: number }> {
   const response = await fetch(`${API_BASE}/api/notifications`);
   if (!response.ok) {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from app.alerts.notifications import NotificationCenter, get_notification_center
@@ -17,6 +17,7 @@ from app.engine.plan import generate_trading_plan
 from app.engine.scoring import score_setup
 from app.providers.deals import DemoDealDataProvider, HttpDealDataProvider
 from app.providers.flows import DemoFlowDataProvider, HttpFlowDataProvider
+from app.market_hours import is_cash_market_open
 from app.models import (
     DashboardSnapshot,
     DataStatus,
@@ -33,6 +34,10 @@ from app.providers.upstox import UpstoxMarketDataProvider
 from app.universe import DISPLAY_NAMES, NIFTY_50, SECTOR_INDICES, parent_sector
 
 logger = logging.getLogger(__name__)
+IST = timezone(timedelta(hours=5, minutes=30))
+WAITING_FOR_UPSTOX = "Waiting for Upstox; showing demo until live data arrives"
+SCAN_BUDGET_SECONDS = 40.0
+STRIP_SYMBOLS = ["NIFTY", "SENSEX", "BANKNIFTY", "INDIAVIX", "CRUDEOIL"]
 
 
 class ScanEngine:
@@ -69,6 +74,9 @@ class ScanEngine:
         self._scan_task: Optional[asyncio.Task] = None
         self.last_error: Optional[str] = None
         self.scan_count = 0
+        self.last_attempt_at: Optional[datetime] = None
+        self._live_attempted = False
+        self._placeholder_scan = False
 
     async def _candles(self, symbol: str, timeframe: str, limit: int = 120):
         return await self.provider.get_candles(symbol, timeframe, limit)
@@ -79,29 +87,90 @@ class ScanEngine:
         age = (datetime.now(timezone.utc) - self.latest.generated_at).total_seconds()
         return age >= max(5, self.settings.scan_interval_seconds)
 
-    async def ensure_fresh(self) -> DashboardSnapshot:
-        if self.latest is not None:
-            return self.latest
+    def last_attempt_ist(self) -> Optional[str]:
+        if self.last_attempt_at is None:
+            return None
+        return self.last_attempt_at.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+
+    def snapshot_waiting(self) -> bool:
+        return self.latest is None or WAITING_FOR_UPSTOX in (self.latest.data_reason or "")
+
+    async def ensure_fresh(self, force: bool = False, wait_seconds: float = 8.0) -> DashboardSnapshot:
+        if self.latest is None:
+            try:
+                await asyncio.wait_for(self._ready.wait(), timeout=3.0)
+            except asyncio.TimeoutError:
+                pass
+            if self.latest is None:
+                await self.publish_demo_placeholder()
+        if self.settings.use_live_market_data and (force or self.snapshot_waiting() or self.snapshot_is_stale()):
+            await self.refresh_now(wait_seconds=40.0 if force else wait_seconds)
+        if self.latest is None:
+            return await self.publish_demo_placeholder()
+        return self.latest
+
+    async def refresh_now(self, wait_seconds: float = 40.0) -> DashboardSnapshot:
+        if self._scan_task is None or self._scan_task.done():
+            self._scan_task = asyncio.create_task(self._bounded_scan())
         try:
-            await asyncio.wait_for(self._ready.wait(), timeout=4.0)
+            await asyncio.wait_for(asyncio.shield(self._scan_task), timeout=wait_seconds)
         except asyncio.TimeoutError:
-            pass
-        if self.latest is not None:
+            logger.warning("Live scan still running after %.1fs", wait_seconds)
+        if self.latest is None:
+            return await self.publish_demo_placeholder()
+        return self.latest
+
+    async def _bounded_scan(self) -> DashboardSnapshot:
+        self.last_attempt_at = datetime.now(timezone.utc)
+        try:
+            snapshot = await asyncio.wait_for(self.scan_once(), timeout=SCAN_BUDGET_SECONDS)
+            self._live_attempted = True
+            return snapshot
+        except Exception as exc:
+            self._live_attempted = True
+            reason = "Upstox scan timed out" if isinstance(exc, asyncio.TimeoutError) else "Upstox scan failed"
+            if isinstance(self.provider, UpstoxMarketDataProvider) and str(self.provider.status_reason).startswith("Upstox"):
+                reason = self.provider.status_reason
+            self.note_attempt_failure(reason)
+            logger.exception("Scan failed: %s", type(exc).__name__)
+            if self.latest is None:
+                return await self.publish_demo_placeholder()
             return self.latest
-        return await self.publish_demo_placeholder()
+
+    def note_attempt_failure(self, reason: str) -> None:
+        self.last_error = reason
+        self.last_attempt_at = datetime.now(timezone.utc)
+        if isinstance(self.provider, UpstoxMarketDataProvider):
+            self.provider.mark_fallback(reason)
+        if self.latest is None:
+            return
+        self.latest.generated_at = self.last_attempt_at
+        if self.latest.data_status == DataStatus.DEMO or WAITING_FOR_UPSTOX in (self.latest.data_reason or ""):
+            self.latest.data_status = DataStatus.DEMO
+            self.latest.data_reason = reason
+        else:
+            self.latest.data_reason = reason
 
     async def publish_demo_placeholder(self) -> DashboardSnapshot:
+        if self.latest is not None and self._live_attempted:
+            return self.latest
+        if self.latest is not None and self._live_attempted:
+            return self.latest
         live_provider = self.provider
         self.provider = self.demo
+        self._placeholder_scan = True
         try:
             snapshot = await self.scan_once()
         finally:
+            self._placeholder_scan = False
             self.provider = live_provider
-        if self.settings.use_live_market_data and self.latest is snapshot:
+        if self._live_attempted and self.latest is not None and self.latest is not snapshot:
+            return self.latest
+        if self.settings.use_live_market_data and self.latest is snapshot and not self._live_attempted:
             snapshot.data_status = DataStatus.DEMO
-            snapshot.data_reason = "Waiting for Upstox; showing demo until live data arrives"
+            snapshot.data_reason = WAITING_FOR_UPSTOX
             self.latest = snapshot
-        return snapshot
+        return self.latest or snapshot
 
     async def scan_once(self) -> DashboardSnapshot:
         async with self._lock:
@@ -111,28 +180,29 @@ class ScanEngine:
                 self.provider.fallback.advance()
 
             events = demo_events()
-            strip_symbols = ["NIFTY", "SENSEX", "BANKNIFTY", "INDIAVIX", "CRUDEOIL"]
+            strip_symbols = STRIP_SYMBOLS
+            if isinstance(self.provider, UpstoxMarketDataProvider):
+                await self.provider.prepare()
             quotes = await self.provider.get_quotes(strip_symbols + NIFTY_50)
             nifty = quotes["NIFTY"]
             constituents = [quotes[s] for s in NIFTY_50]
             breadth = compute_breadth(constituents)
 
-            sectors: List[SectorSnapshot] = []
-            for code, name in SECTOR_INDICES:
+            async def sector_row(code: str, name: str) -> Optional[SectorSnapshot]:
                 try:
                     q = await self.provider.get_quote(code)
-                    sectors.append(
-                        SectorSnapshot(
-                            symbol=code,
-                            name=name,
-                            ltp=q.ltp,
-                            change_pct=q.change_pct,
-                            momentum=q.change_pct,
-                        )
-                    )
                 except Exception:
-                    continue
-            sectors = rank_sectors(sectors)
+                    return None
+                return SectorSnapshot(
+                    symbol=code,
+                    name=name,
+                    ltp=q.ltp,
+                    change_pct=q.change_pct,
+                    momentum=q.change_pct,
+                )
+
+            sector_rows = await asyncio.gather(*(sector_row(code, name) for code, name in SECTOR_INDICES))
+            sectors = rank_sectors([row for row in sector_rows if row is not None])
 
             nifty_chain = await self.provider.get_option_chain("NIFTY")
             sensex_chain = await self.provider.get_option_chain("SENSEX")
@@ -188,10 +258,6 @@ class ScanEngine:
                 if signal:
                     signals.append(signal)
 
-            await evaluate("NIFTY", SignalCategory.NIFTY_OPTIONS, nifty_chain, "Nifty 50")
-            await evaluate("SENSEX", SignalCategory.SENSEX_OPTIONS, sensex_chain, "Sensex")
-            await evaluate("CRUDEOIL", SignalCategory.CRUDE_OIL, None, "MCX Crude Oil")
-
             # Scan liquid movers: top relative strength names plus a liquid core.
             movers = sorted(constituents, key=lambda q: abs(q.change_pct), reverse=True)[:12]
             core = ["HDFCBANK", "RELIANCE", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL", "TATAMOTORS", "M&M"]
@@ -202,18 +268,23 @@ class ScanEngine:
             for symbol in core:
                 if symbol not in scanned:
                     scanned.append(symbol)
-            for symbol in scanned:
-                await evaluate(symbol, SignalCategory.INTRADAY_STOCKS, None, symbol)
+
+            jobs = [
+                evaluate("NIFTY", SignalCategory.NIFTY_OPTIONS, nifty_chain, "Nifty 50"),
+                evaluate("SENSEX", SignalCategory.SENSEX_OPTIONS, sensex_chain, "Sensex"),
+                evaluate("CRUDEOIL", SignalCategory.CRUDE_OIL, None, "MCX Crude Oil"),
+            ]
+            jobs.extend(evaluate(symbol, SignalCategory.INTRADAY_STOCKS, None, symbol) for symbol in scanned)
+            gate = asyncio.Semaphore(4)
+
+            async def guarded(job):
+                async with gate:
+                    await job
+
+            await asyncio.gather(*(guarded(job) for job in jobs))
 
             signals.sort(key=lambda s: s.confluence_score, reverse=True)
-            provider_status = getattr(self.provider, "status", "demo")
-            if provider_status == "live":
-                data_status = DataStatus.LIVE
-            elif provider_status == "eod":
-                data_status = DataStatus.EOD
-            else:
-                data_status = DataStatus.DEMO
-            data_reason = getattr(self.provider, "status_reason", "Demo simulation data")
+            data_status, data_reason = self._resolve_data_status(strip_symbols)
             plan = await generate_trading_plan(
                 provider=self.provider,
                 flow_provider=self.flow_provider,
@@ -258,6 +329,8 @@ class ScanEngine:
                     "telegram": self.alerter.enabled,
                     "universe": len(NIFTY_50),
                     "parent_sector_example": parent_sector("HDFCBANK"),
+                    "upstox_configured": self.settings.upstox_configured,
+                    "last_attempt_ist": self.last_attempt_ist(),
                 },
             )
 
@@ -283,12 +356,29 @@ class ScanEngine:
             snapshot.notifications = self.notifications.list()
             snapshot.unread_count = self.notifications.unread_count()
 
+            if self._placeholder_scan and self._live_attempted and self.latest is not None:
+                return self.latest
             self.latest = snapshot
             self._ready.set()
             self.scan_count += 1
             self.last_error = None
+            self.last_attempt_at = snapshot.generated_at
+            snapshot.scanner_meta["last_attempt_ist"] = self.last_attempt_ist()
             logger.info("Scan %s complete: %s signals, regime=%s", self.scan_count, len(signals), regime.value)
             return snapshot
+
+    def _resolve_data_status(self, strip_symbols: List[str]) -> tuple[DataStatus, str]:
+        if not isinstance(self.provider, UpstoxMarketDataProvider):
+            return DataStatus.DEMO, getattr(self.provider, "status_reason", "Demo simulation data")
+        strip_real = all(symbol in self.provider.real_quotes for symbol in strip_symbols)
+        if strip_real and not self.provider._circuit_open:
+            if is_cash_market_open():
+                return DataStatus.LIVE, "Live Upstox quotes"
+            return DataStatus.EOD, "Live (EOD / Market Closed)"
+        reason = self.provider.status_reason
+        if not reason or reason == "Waiting for first Upstox quote" or WAITING_FOR_UPSTOX in reason:
+            reason = "Upstox request failed"
+        return DataStatus.DEMO, reason
 
     async def run_forever(self) -> None:
         self._running = True
@@ -298,11 +388,7 @@ class ScanEngine:
             except Exception:
                 logger.exception("Demo placeholder scan failed")
         while self._running:
-            try:
-                await asyncio.wait_for(self.scan_once(), timeout=90.0)
-            except Exception as exc:
-                self.last_error = "Scan failed"
-                logger.exception("Scan failed: %s", type(exc).__name__)
+            await self._bounded_scan()
             await asyncio.sleep(self.settings.scan_interval_seconds)
 
     def stop(self) -> None:
