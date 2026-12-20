@@ -98,6 +98,58 @@ async def news():
     return {"events": engine.latest.events}
 
 
+@app.get("/api/plan")
+async def trading_plan():
+    engine = get_engine()
+    if engine.latest is None or engine.latest.trading_plan is None:
+        await engine.scan_once()
+    return engine.latest.trading_plan
+
+
+@app.post("/api/plan/generate")
+async def generate_plan():
+    snapshot = await get_engine().scan_once()
+    return {"ok": True, "plan_date": snapshot.trading_plan.plan_date if snapshot.trading_plan else None, "plan": snapshot.trading_plan}
+
+
+@app.post("/api/plan/alert")
+async def alert_plan():
+    engine = get_engine()
+    if engine.latest is None or engine.latest.trading_plan is None:
+        await engine.scan_once()
+    plan = engine.latest.trading_plan
+    sent = await engine.alerter.dispatch_trading_plan(plan)
+    note = await engine.notifications.notify_plan(plan)
+    return {
+        "ok": True,
+        "sent": sent,
+        "in_app": note is not None,
+        "telegram_enabled": engine.alerter.enabled,
+        "preview": engine.alerter.format_trading_plan(plan),
+    }
+
+
+@app.get("/api/notifications")
+async def list_notifications(unread: bool = Query(default=False), category: Optional[str] = Query(default=None)):
+    center = get_engine().notifications
+    rows = center.list(unread_only=unread, category=category)
+    return {"notifications": rows, "unread_count": center.unread_count()}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+async def mark_notification_read(notification_id: str):
+    note = await get_engine().notifications.mark_read(notification_id)
+    if note is None:
+        return {"ok": False, "error": "not_found"}
+    return {"ok": True, "notification": note, "unread_count": get_engine().notifications.unread_count()}
+
+
+@app.post("/api/notifications/read-all")
+async def mark_all_notifications_read():
+    count = await get_engine().notifications.mark_all_read()
+    return {"ok": True, "marked": count, "unread_count": 0}
+
+
 @app.post("/api/scan")
 async def trigger_scan():
     snapshot = await get_engine().scan_once()

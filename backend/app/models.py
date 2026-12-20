@@ -192,6 +192,192 @@ class MarketStripItem(BaseModel):
     change_pct: float
 
 
+class FiiDiiFlowSnapshot(BaseModel):
+    as_of: datetime
+    fii_cash_net: float
+    dii_cash_net: float
+    fii_cash_net_5d: float
+    dii_cash_net_5d: float
+    fii_index_fut_long_ratio: float
+    fii_index_fut_long_ratio_change: float
+    fii_index_fut_net: float
+    fii_stock_fut_net: float
+    fii_index_call_long: float
+    fii_index_call_short: float
+    fii_index_put_long: float
+    fii_index_put_short: float
+    source: str = "demo"
+
+
+class InstitutionalBias(BaseModel):
+    score: float
+    regime: str
+    narrative: str
+    cash_tone: str
+    futures_tone: str
+    options_tone: str
+    reasons: List[str] = Field(default_factory=list)
+
+
+class IndexOptionPositioning(BaseModel):
+    underlying: str
+    spot: float
+    pcr: float
+    pcr_trend: str
+    max_pain: float
+    call_wall: float
+    put_wall: float
+    iv_skew: float
+    atm_iv: float
+    expected_range_low: float
+    expected_range_high: float
+    call_writing: str
+    put_writing: str
+    aggressive_shift: str
+    summary: str
+
+
+class StockOptionPositioning(BaseModel):
+    symbol: str
+    spot: float
+    change_pct: float
+    pcr: float
+    call_oi_change: float
+    put_oi_change: float
+    buildup: str
+    unusual_oi: bool
+    bias: str
+    score: float
+    summary: str
+
+
+class BulkBlockDeal(BaseModel):
+    id: str
+    symbol: str
+    deal_type: str
+    side: str
+    quantity: float
+    price: float
+    value_cr: float
+    counterparty: str
+    institution_quality: str
+    vs_close_pct: float
+    vs_vwap_pct: float
+    traded_at: datetime
+
+
+class DealScore(BaseModel):
+    symbol: str
+    net_value_cr: float
+    accumulation: str
+    quality_score: float
+    score: float
+    deals: List[BulkBlockDeal] = Field(default_factory=list)
+    summary: str
+
+
+class IndexGamePlan(BaseModel):
+    instrument: str
+    display_name: str
+    primary_bias: str
+    bullish_above: float
+    bearish_below: float
+    support_zones: List[float] = Field(default_factory=list)
+    resistance_zones: List[float] = Field(default_factory=list)
+    invalidation: float
+    preferred_strategy: str
+    strike_focus: str
+    expected_range_low: float
+    expected_range_high: float
+    catalysts: List[str] = Field(default_factory=list)
+    event_risk: bool = False
+    rationale: List[str] = Field(default_factory=list)
+
+
+class WatchlistStock(BaseModel):
+    rank: int
+    symbol: str
+    bias: str
+    score: float
+    trigger_above: float
+    trigger_below: float
+    support: float
+    resistance: float
+    option_setup: str
+    deal_setup: str
+    catalyst: str
+    event_risk: bool = False
+    rationale: List[str] = Field(default_factory=list)
+
+
+class ConvictionBreakdown(BaseModel):
+    option_positioning: float
+    bulk_deals: float
+    sector_leadership: float
+    technical_structure: float
+    fundamentals: float
+    news_catalyst: float
+    total: float
+    reasons: List[str] = Field(default_factory=list)
+
+
+class ConvictionStock(BaseModel):
+    rank: int
+    symbol: str
+    tier: str
+    bias: str
+    score: float
+    entry_trigger: float
+    stop_loss: float
+    target_1: float
+    target_2: float
+    target_zones: List[float] = Field(default_factory=list)
+    option_setup: str
+    deal_setup: str
+    sector: str
+    technical_setup: str
+    catalyst: str
+    event_risk: bool = False
+    breakdown: ConvictionBreakdown
+    rationale: List[str] = Field(default_factory=list)
+
+
+class TradingPlan(BaseModel):
+    id: str
+    plan_date: str
+    session_label: str
+    generated_at: datetime
+    data_status: DataStatus
+    institutional_flow: FiiDiiFlowSnapshot
+    institutional_bias: InstitutionalBias
+    index_positioning: List[IndexOptionPositioning] = Field(default_factory=list)
+    stock_positioning: List[StockOptionPositioning] = Field(default_factory=list)
+    bulk_deals: List[BulkBlockDeal] = Field(default_factory=list)
+    deal_scores: List[DealScore] = Field(default_factory=list)
+    index_plans: List[IndexGamePlan] = Field(default_factory=list)
+    watchlist: List[WatchlistStock] = Field(default_factory=list)
+    conviction_book: List[ConvictionStock] = Field(default_factory=list)
+    bullish_for_tomorrow: List[ConvictionStock] = Field(default_factory=list)
+    highly_bullish: List[ConvictionStock] = Field(default_factory=list)
+    bullish: List[ConvictionStock] = Field(default_factory=list)
+    bearish: List[ConvictionStock] = Field(default_factory=list)
+    highly_bearish: List[ConvictionStock] = Field(default_factory=list)
+    overnight_catalysts: List[MarketEvent] = Field(default_factory=list)
+    headline: str = ""
+
+
+class AppNotification(BaseModel):
+    id: str
+    category: str
+    title: str
+    body: str
+    severity: str = "info"
+    dedupe_key: str
+    created_at: datetime
+    read: bool = False
+    payload: Dict[str, Any] = Field(default_factory=dict)
+
+
 class DashboardSnapshot(BaseModel):
     generated_at: datetime
     data_status: DataStatus
@@ -204,4 +390,7 @@ class DashboardSnapshot(BaseModel):
     sensex_options: OptionChainSnapshot
     signals: List[TradeSignal]
     events: List[MarketEvent]
+    trading_plan: Optional[TradingPlan] = None
+    notifications: List[AppNotification] = Field(default_factory=list)
+    unread_count: int = 0
     scanner_meta: Dict[str, Any] = Field(default_factory=dict)

@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     telegram_signal_cooldown_seconds: int = 900
     telegram_event_cooldown_seconds: int = 1800
     telegram_min_score: float = 75.0
+    telegram_plan_cooldown_seconds: int = 3600
+
+    fii_dii_url: str = ""
+    bulk_deals_url: str = ""
 
     @property
     def cors_origin_list(self) -> List[str]:

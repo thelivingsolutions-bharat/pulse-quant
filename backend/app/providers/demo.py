@@ -138,9 +138,20 @@ class DemoMarketDataProvider(MarketDataProvider):
         return self._generate_candles(symbol, timeframe, limit)
 
     async def get_previous_day(self, symbol: str) -> Dict[str, float]:
-        daily = self._generate_candles(symbol, "1d", 3)
-        prev = daily[-2]
-        return {"high": prev.high, "low": prev.low, "close": prev.close, "open": prev.open}
+        # Anchor previous-day levels to the latest cash session on the 5m path.
+        candles = self._generate_candles(symbol, "5m", 80)
+        session = candles[-75:] if len(candles) >= 75 else candles
+        session_open = session[0].open
+        drift = SCENARIO_DRIFT.get(symbol, 0.0001)
+        prev_close = session_open * (0.9965 if drift >= 0 else 1.0035)
+        prev_high = max(session_open, prev_close) * 1.0045
+        prev_low = min(session_open, prev_close) * 0.9955
+        return {
+            "high": round(prev_high, 2),
+            "low": round(prev_low, 2),
+            "close": round(prev_close, 2),
+            "open": round(prev_close * 1.0008, 2),
+        }
 
     def _quote_from_candles(self, symbol: str, candles: List[Candle], prev_close: float) -> Quote:
         last = candles[-1]

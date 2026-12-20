@@ -7,6 +7,7 @@ Pulse Quant watches:
 - **Nifty 50 & Sensex options** — spot, option-chain walls, PCR, max pain, IV, and high-probability CE/PE strike selection
 - **Intraday moving stocks** — Nifty 50 constituents and liquid F&O movers versus Nifty and the parent sector
 - **MCX Crude Oil** — session-aware intraday setups with inventory/macro gating
+- **Next-day / pre-market trading plan** — FII/DII flows, option positioning, bulk/block deals, and Highly Bullish / Bullish conviction tiers for tomorrow
 
 Heavy scanning runs on the backend. The browser is a live awareness desk, not the compute engine.
 
@@ -17,7 +18,7 @@ The stack ships with a realistic **demo/simulation provider**, so the scanner, A
 ```
 backend/                 FastAPI scanner, indicators, providers, alerts
 frontend/                Institutional dark-mode desk UI
-supabase/migrations/     SQL schema for snapshots, walls, signals, journal, fundamentals, events
+supabase/migrations/     SQL schema for snapshots, walls, signals, journal, fundamentals, events, trading plans
 .env.example             Required environment variables (never commit secrets)
 ```
 
@@ -84,7 +85,7 @@ Equity keys follow `NSE_EQ|<SYMBOL>`. Refresh the access token daily; Upstox tok
 ## Supabase
 
 1. Create a project and open the SQL editor.
-2. Run `supabase/migrations/001_init.sql`.
+2. Run `supabase/migrations/001_init.sql`, `supabase/migrations/002_trading_plans.sql`, and `supabase/migrations/003_notifications.sql`.
 3. Set:
 
 ```
@@ -102,6 +103,8 @@ Tables:
 - `signal_outcomes`
 - `stock_fundamentals`
 - `news_events`
+- `trading_plans`
+- `notifications`
 
 ## Telegram
 
@@ -116,7 +119,9 @@ TELEGRAM_MIN_SCORE=75
 TELEGRAM_SIGNAL_COOLDOWN_SECONDS=900
 ```
 
-Alerts are HTML-formatted and de-duplicated by instrument, direction, strike, and trigger. Regime and high-impact event messages use a separate cooldown so the desk is not spammed.
+Alerts are HTML-formatted and de-duplicated by instrument, direction, strike, and trigger. Regime and high-impact event messages use a separate cooldown so the desk is not spammed. `POST /api/plan/alert` sends the EOD / pre-market digest, including the Highly Bullish / Bullish for Tomorrow block.
+
+The same events also land in the in-app notification center: bell badge, slide-over feed, toasts, optional browser desktop notifications, and an alert chime.
 
 ## Scanning model
 
@@ -141,6 +146,12 @@ Only setups above `SIGNAL_SCORE_THRESHOLD` (default 72) are emitted, with entry,
 | `GET /api/options/NIFTY` | Option-chain intelligence |
 | `GET /api/news` | Event radar |
 | `POST /api/scan` | Force a scan cycle |
+| `GET /api/plan` | Latest next-day / pre-market trading plan |
+| `POST /api/plan/generate` | Rebuild the trading plan |
+| `POST /api/plan/alert` | Format and optionally send the Telegram plan digest |
+| `GET /api/notifications` | In-app alert feed (`unread=true` supported) |
+| `POST /api/notifications/{id}/read` | Mark one notification read |
+| `POST /api/notifications/read-all` | Mark the full feed read |
 | `WS /ws/live` | Live dashboard snapshots |
 
 ## Disclaimer

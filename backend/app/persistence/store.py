@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.config import Settings, get_settings
 from app.engine.fundamentals import FUNDAMENTAL_BOOK, score_fundamentals
-from app.models import DashboardSnapshot, MarketEvent, OptionChainSnapshot, TradeSignal
+from app.models import AppNotification, DashboardSnapshot, MarketEvent, OptionChainSnapshot, TradeSignal, TradingPlan
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,8 @@ class PersistenceStore:
             symbol: score_fundamentals(symbol).model_dump() for symbol in FUNDAMENTAL_BOOK
         }
         self.events: List[MarketEvent] = []
+        self.trading_plans: List[TradingPlan] = []
+        self.notifications: List[AppNotification] = []
         if self.settings.supabase_configured:
             self._init_supabase()
 
@@ -121,6 +123,81 @@ class PersistenceStore:
                     "gating": event.gating,
                 },
             )
+
+    async def save_trading_plan(self, plan: TradingPlan) -> None:
+        self.trading_plans.append(plan)
+        self.trading_plans = self.trading_plans[-60:]
+        self._insert(
+            "trading_plans",
+            {
+                "id": plan.id,
+                "plan_date": plan.plan_date,
+                "session_label": plan.session_label,
+                "headline": plan.headline,
+                "institutional_regime": plan.institutional_bias.regime,
+                "institutional_score": plan.institutional_bias.score,
+                "payload": plan.model_dump(mode="json"),
+                "generated_at": plan.generated_at.isoformat(),
+            },
+        )
+
+    def latest_trading_plan(self) -> Optional[TradingPlan]:
+        return self.trading_plans[-1] if self.trading_plans else None
+
+    async def save_notification(self, note: AppNotification) -> None:
+        self.notifications.append(note)
+        self.notifications = self.notifications[-300:]
+        self._insert(
+            "notifications",
+            {
+                "id": note.id,
+                "category": note.category,
+                "title": note.title,
+                "body": note.body,
+                "severity": note.severity,
+                "dedupe_key": note.dedupe_key,
+                "read": note.read,
+                "payload": note.payload,
+                "created_at": note.created_at.isoformat(),
+            },
+        )
+
+    def list_notifications(self, unread_only: bool = False, category: Optional[str] = None) -> List[AppNotification]:
+        rows = list(reversed(self.notifications))
+        if unread_only:
+            rows = [row for row in rows if not row.read]
+        if category:
+            rows = [row for row in rows if row.category == category]
+        return rows[:80]
+
+    def unread_notification_count(self) -> int:
+        return sum(1 for row in self.notifications if not row.read)
+
+    async def mark_notification_read(self, notification_id: str) -> Optional[AppNotification]:
+        for idx, row in enumerate(self.notifications):
+            if row.id == notification_id:
+                updated = row.model_copy(update={"read": True})
+                self.notifications[idx] = updated
+                if self._client:
+                    try:
+                        self._client.table("notifications").update({"read": True}).eq("id", notification_id).execute()
+                    except Exception as exc:
+                        logger.warning("Supabase notification update failed: %s", exc)
+                return updated
+        return None
+
+    async def mark_all_notifications_read(self) -> int:
+        count = 0
+        for idx, row in enumerate(self.notifications):
+            if not row.read:
+                self.notifications[idx] = row.model_copy(update={"read": True})
+                count += 1
+        if self._client and count:
+            try:
+                self._client.table("notifications").update({"read": True}).eq("read", False).execute()
+            except Exception as exc:
+                logger.warning("Supabase mark-all notifications failed: %s", exc)
+        return count
 
     async def journal_outcome(self, signal_id: str, outcome: str, pnl: float, notes: str = "") -> Dict[str, Any]:
         row = {

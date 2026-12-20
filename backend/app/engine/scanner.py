@@ -7,12 +7,16 @@ import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 
+from app.alerts.notifications import NotificationCenter, get_notification_center
 from app.alerts.telegram import TelegramAlerter
 from app.config import Settings, get_settings
 from app.engine.breadth import compute_breadth, rank_sectors
 from app.engine.events import demo_events, market_event_caution
 from app.engine.indicators import adx, last_valid
+from app.engine.plan import generate_trading_plan
 from app.engine.scoring import score_setup
+from app.providers.deals import DemoDealDataProvider, HttpDealDataProvider
+from app.providers.flows import DemoFlowDataProvider, HttpFlowDataProvider
 from app.models import (
     DashboardSnapshot,
     DataStatus,
@@ -38,6 +42,7 @@ class ScanEngine:
         provider: Optional[MarketDataProvider] = None,
         store: Optional[PersistenceStore] = None,
         alerter: Optional[TelegramAlerter] = None,
+        notifications: Optional[NotificationCenter] = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.demo = DemoMarketDataProvider()
@@ -49,7 +54,15 @@ class ScanEngine:
             self.provider = self.demo
         self.store = store or get_store()
         self.alerter = alerter or TelegramAlerter(self.settings)
+        self.notifications = notifications or NotificationCenter(self.settings, self.store)
+        self.flow_provider = (
+            HttpFlowDataProvider(self.settings.fii_dii_url) if self.settings.fii_dii_url else DemoFlowDataProvider()
+        )
+        self.deal_provider = (
+            HttpDealDataProvider(self.settings.bulk_deals_url) if self.settings.bulk_deals_url else DemoDealDataProvider()
+        )
         self.latest: Optional[DashboardSnapshot] = None
+        self.latest_plan = None
         self._lock = asyncio.Lock()
         self._running = False
         self.last_error: Optional[str] = None
@@ -162,6 +175,17 @@ class ScanEngine:
 
             signals.sort(key=lambda s: s.confluence_score, reverse=True)
             data_status = DataStatus.LIVE if getattr(self.provider, "status", "demo") == "live" else DataStatus.DEMO
+            plan = await generate_trading_plan(
+                provider=self.provider,
+                flow_provider=self.flow_provider,
+                deal_provider=self.deal_provider,
+                quotes=quotes,
+                sectors=sectors,
+                nifty_chain=nifty_chain,
+                sensex_chain=sensex_chain,
+                events=events,
+                data_status=data_status,
+            )
 
             snapshot = DashboardSnapshot(
                 generated_at=datetime.now(timezone.utc),
@@ -184,6 +208,9 @@ class ScanEngine:
                 sensex_options=sensex_chain,
                 signals=signals,
                 events=events,
+                trading_plan=plan,
+                notifications=self.notifications.list(),
+                unread_count=self.notifications.unread_count(),
                 scanner_meta={
                     "scan_count": self.scan_count + 1,
                     "threshold": threshold,
@@ -199,14 +226,22 @@ class ScanEngine:
             await self.store.save_option_walls(sensex_chain)
             await self.store.save_signals(signals)
             await self.store.save_events(events)
+            await self.store.save_trading_plan(plan)
+            self.latest_plan = plan
 
             if self.latest is None or self.latest.regime != regime:
                 await self.alerter.dispatch_regime(regime, regime_detail)
+                await self.notifications.notify_regime(regime, regime_detail)
             for signal in signals:
                 await self.alerter.dispatch_signal(signal)
+                await self.notifications.notify_signal(signal)
             for event in events:
                 if event.impact == "high":
                     await self.alerter.dispatch_event(event)
+                    await self.notifications.notify_event(event)
+            await self.notifications.notify_plan(plan)
+            snapshot.notifications = self.notifications.list()
+            snapshot.unread_count = self.notifications.unread_count()
 
             self.latest = snapshot
             self.scan_count += 1
