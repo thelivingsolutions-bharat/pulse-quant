@@ -157,7 +157,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         self._secret = settings.upstox_credential
         self._client = httpx.AsyncClient(
             base_url=settings.upstox_base_url.rstrip("/"),
-            timeout=httpx.Timeout(6.0, connect=3.0),
+            timeout=httpx.Timeout(15.0, connect=12.0),
             headers={
                 "Accept": "application/json",
                 "Authorization": f"Bearer {self._secret}",
@@ -201,7 +201,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
 
     async def _load_instruments(self) -> None:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=12.0)) as client:
                 response = await client.get(INSTRUMENT_MASTER_URL)
                 response.raise_for_status()
             rows = json.loads(gzip.decompress(response.content))
@@ -295,6 +295,25 @@ class UpstoxMarketDataProvider(MarketDataProvider):
             return payload.get("data", payload)
         except PermissionError:
             raise
+        except httpx.TimeoutException:
+            logger.warning("Upstox timeout for %s, retrying once", path)
+            try:
+                await self.limiter.acquire()
+                response = await self._client.get(path, params=params)
+                if response.status_code >= 400:
+                    reason = reason_from_response(response, self._secret)
+                    self.mark_fallback(reason)
+                    raise PermissionError(reason)
+                payload = response.json()
+                self.mark_live()
+                return payload.get("data", payload)
+            except PermissionError:
+                raise
+            except Exception as retry_exc:
+                reason = "Upstox quotes timeout" if "market-quote" in path else "Upstox candle timeout" if "historical-candle" in path else "Upstox timeout"
+                self.mark_fallback(reason)
+                logger.warning("Upstox retry failed for %s: %s", path, type(retry_exc).__name__)
+                raise
         except Exception as exc:
             response = getattr(exc, "response", None)
             reason = safe_upstox_reason(
@@ -473,13 +492,6 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                     self.real_quotes.add(symbol)
                 except Exception:
                     logger.warning("Batched Upstox quote missing for %s", symbol)
-        missing = [symbol for symbol in symbols if symbol not in quotes]
-        for symbol in missing:
-            try:
-                quotes[symbol] = await self._session_trade_quote(symbol)
-                self.real_quotes.add(symbol)
-            except Exception:
-                logger.warning("Upstox quote unavailable for %s", symbol)
         if quotes:
             self.mark_live()
         return quotes
