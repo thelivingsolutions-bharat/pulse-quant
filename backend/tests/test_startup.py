@@ -1,0 +1,43 @@
+import os
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import get_settings
+from app.engine import scanner as scanner_mod
+from app.main import app
+
+
+def _reset_runtime() -> None:
+    get_settings.cache_clear()
+    scanner_mod._ENGINE = None
+
+
+@pytest.fixture
+def live_key_client(monkeypatch):
+    monkeypatch.setenv("UPSTOX_API_KEY", "invalid-test-key")
+    monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "")
+    monkeypatch.setenv("UPSTOX_BASE_URL", "http://127.0.0.1:9")
+    _reset_runtime()
+    started = time.time()
+    with TestClient(app) as client:
+        elapsed = time.time() - started
+        yield client, elapsed
+    _reset_runtime()
+
+
+def test_startup_with_upstox_key_does_not_block(live_key_client):
+    client, elapsed = live_key_client
+    assert elapsed < 8.0
+    for path in ("/", "/api/health", "/api/snapshot", "/api/plan"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+    health = client.get("/api/health").json()
+    assert health["ok"] is True
+    assert "invalid-test-key" not in str(health)
+    plan = client.get("/api/plan").json()
+    assert plan["plan_date"]
+    snapshot = client.get("/api/snapshot").json()
+    assert snapshot["market_strip"]
+    assert snapshot["trading_plan"]

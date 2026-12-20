@@ -64,7 +64,9 @@ class ScanEngine:
         self.latest: Optional[DashboardSnapshot] = None
         self.latest_plan = None
         self._lock = asyncio.Lock()
+        self._ready = asyncio.Event()
         self._running = False
+        self._scan_task: Optional[asyncio.Task] = None
         self.last_error: Optional[str] = None
         self.scan_count = 0
 
@@ -78,9 +80,28 @@ class ScanEngine:
         return age >= max(5, self.settings.scan_interval_seconds)
 
     async def ensure_fresh(self) -> DashboardSnapshot:
-        if self.snapshot_is_stale():
-            return await self.scan_once()
-        return self.latest
+        if self.latest is not None:
+            return self.latest
+        try:
+            await asyncio.wait_for(self._ready.wait(), timeout=4.0)
+        except asyncio.TimeoutError:
+            pass
+        if self.latest is not None:
+            return self.latest
+        return await self.publish_demo_placeholder()
+
+    async def publish_demo_placeholder(self) -> DashboardSnapshot:
+        live_provider = self.provider
+        self.provider = self.demo
+        try:
+            snapshot = await self.scan_once()
+        finally:
+            self.provider = live_provider
+        if self.settings.use_live_market_data and self.latest is snapshot:
+            snapshot.data_status = DataStatus.DEMO
+            snapshot.data_reason = "Waiting for Upstox; showing demo until live data arrives"
+            self.latest = snapshot
+        return snapshot
 
     async def scan_once(self) -> DashboardSnapshot:
         async with self._lock:
@@ -263,6 +284,7 @@ class ScanEngine:
             snapshot.unread_count = self.notifications.unread_count()
 
             self.latest = snapshot
+            self._ready.set()
             self.scan_count += 1
             self.last_error = None
             logger.info("Scan %s complete: %s signals, regime=%s", self.scan_count, len(signals), regime.value)
@@ -270,12 +292,17 @@ class ScanEngine:
 
     async def run_forever(self) -> None:
         self._running = True
+        if self.latest is None and self.settings.use_live_market_data:
+            try:
+                await self.publish_demo_placeholder()
+            except Exception:
+                logger.exception("Demo placeholder scan failed")
         while self._running:
             try:
-                await self.scan_once()
+                await asyncio.wait_for(self.scan_once(), timeout=90.0)
             except Exception as exc:
-                self.last_error = str(exc)
-                logger.exception("Scan failed: %s", exc)
+                self.last_error = "Scan failed"
+                logger.exception("Scan failed: %s", type(exc).__name__)
             await asyncio.sleep(self.settings.scan_interval_seconds)
 
     def stop(self) -> None:

@@ -82,7 +82,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         credential = settings.upstox_credential
         self._client = httpx.AsyncClient(
             base_url=settings.upstox_base_url.rstrip("/"),
-            timeout=20.0,
+            timeout=httpx.Timeout(6.0, connect=3.0),
             headers={
                 "Accept": "application/json",
                 "Authorization": f"Bearer {credential}",
@@ -207,10 +207,14 @@ class UpstoxMarketDataProvider(MarketDataProvider):
             return await self.fallback.get_quote(symbol)
 
     async def get_quotes(self, symbols: List[str]) -> Dict[str, Quote]:
-        out: Dict[str, Quote] = {}
-        for symbol in symbols:
-            out[symbol] = await self.get_quote(symbol)
-        return out
+        semaphore = asyncio.Semaphore(6)
+
+        async def one(symbol: str) -> tuple[str, Quote]:
+            async with semaphore:
+                return symbol, await self.get_quote(symbol)
+
+        pairs = await asyncio.gather(*(one(symbol) for symbol in symbols))
+        return dict(pairs)
 
     async def get_candles(self, symbol: str, timeframe: str, limit: int = 120) -> List[Candle]:
         try:

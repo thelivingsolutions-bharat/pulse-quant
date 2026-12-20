@@ -21,10 +21,7 @@ logger = logging.getLogger("pulse-quant")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     engine = get_engine()
-    try:
-        await engine.scan_once()
-    except Exception:
-        logger.exception("Initial scan failed")
+    # Bind immediately. Live Upstox scans run in the background and must not block startup.
     task = asyncio.create_task(engine.run_forever())
     app.state.scan_task = task
     yield
@@ -68,6 +65,7 @@ async def health():
 
 
 @app.get("/api/dashboard")
+@app.get("/api/snapshot")
 async def dashboard():
     return await get_engine().ensure_fresh()
 
@@ -83,21 +81,17 @@ async def signals(category: Optional[str] = Query(default=None)):
 
 @app.get("/api/options/{underlying}")
 async def options(underlying: str):
-    engine = get_engine()
-    if engine.latest is None:
-        await engine.scan_once()
+    snapshot = await get_engine().ensure_fresh()
     key = underlying.upper()
     if key == "SENSEX":
-        return engine.latest.sensex_options
-    return engine.latest.nifty_options
+        return snapshot.sensex_options
+    return snapshot.nifty_options
 
 
 @app.get("/api/news")
 async def news():
-    engine = get_engine()
-    if engine.latest is None:
-        await engine.scan_once()
-    return {"events": engine.latest.events}
+    snapshot = await get_engine().ensure_fresh()
+    return {"events": snapshot.events}
 
 
 @app.get("/api/plan")
@@ -114,10 +108,8 @@ async def generate_plan():
 
 @app.post("/api/plan/alert")
 async def alert_plan():
-    engine = get_engine()
-    if engine.latest is None or engine.latest.trading_plan is None:
-        await engine.scan_once()
-    plan = engine.latest.trading_plan
+    snapshot = await get_engine().ensure_fresh()
+    plan = snapshot.trading_plan
     sent = await engine.alerter.dispatch_trading_plan(plan)
     note = await engine.notifications.notify_plan(plan)
     return {
