@@ -8,6 +8,7 @@ from app.models import Candle, OptionChainSnapshot, Quote
 
 class MarketDataProvider(ABC):
     status: str = "demo"
+    status_reason: str = "Demo simulation data"
 
     @abstractmethod
     async def get_quote(self, symbol: str) -> Quote:

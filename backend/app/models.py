@@ -30,6 +30,7 @@ class MarketRegime(str, Enum):
 class DataStatus(str, Enum):
     LIVE = "live"
     DEMO = "demo"
+    EOD = "eod"
 
 
 class OIBuildup(str, Enum):
@@ -381,6 +382,7 @@ class AppNotification(BaseModel):
 class DashboardSnapshot(BaseModel):
     generated_at: datetime
     data_status: DataStatus
+    data_reason: str = "Demo simulation data"
     regime: MarketRegime
     regime_detail: str
     market_strip: List[MarketStripItem]

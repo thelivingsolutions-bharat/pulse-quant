@@ -82,6 +82,7 @@ def _seed_for(symbol: str, timeframe: str) -> int:
 
 class DemoMarketDataProvider(MarketDataProvider):
     status = "demo"
+    status_reason = "Demo simulation data"
 
     def __init__(self) -> None:
         self._tick = 0

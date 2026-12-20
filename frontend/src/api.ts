@@ -1,6 +1,6 @@
 import type { AppNotification, DashboardSnapshot } from "./types";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
 export async function fetchDashboard(): Promise<DashboardSnapshot> {
   const response = await fetch(`${API_BASE}/api/dashboard`);

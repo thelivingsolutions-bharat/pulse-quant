@@ -61,6 +61,7 @@ body {
   letter-spacing: 0.08em;
 }
 .status-pill.live { color: var(--up); border-color: #245c48; }
+.status-pill.eod { color: var(--blue); border-color: #2d4d66; }
 .status-pill.demo { color: var(--gold); border-color: #5c4c28; }
 
 .strip {
@@ -153,6 +154,7 @@ tr.atm { background: rgba(212, 176, 106, 0.06); }
 .empty, .banner { padding: 16px; color: var(--muted); border: 1px dashed var(--line); }
 .banner { margin-bottom: 12px; color: var(--gold); }
 .view-toggle { margin: 0; }
+.data-reason { max-width: 220px; }
 .plan-view { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .plan-view .panel { min-height: 0; }
 .plan-headline { margin: 12px 0 0; font-size: 18px; }

@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     demo_mode: bool = True
+    # A configured Upstox API key activates live mode even when DEMO_MODE defaults to true.
     scan_interval_seconds: int = 20
     signal_score_threshold: float = 72.0
     log_level: str = "INFO"
@@ -47,8 +48,12 @@ class Settings(BaseSettings):
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
 
     @property
+    def upstox_credential(self) -> str:
+        return (self.upstox_access_token or self.upstox_api_key).strip()
+
+    @property
     def upstox_configured(self) -> bool:
-        return bool(self.upstox_access_token.strip())
+        return bool(self.upstox_credential)
 
     @property
     def supabase_configured(self) -> bool:
@@ -61,7 +66,8 @@ class Settings(BaseSettings):
 
     @property
     def use_live_market_data(self) -> bool:
-        return self.upstox_configured and not self.demo_mode
+        # Setting UPSTOX_API_KEY alone is enough to leave demo mode.
+        return self.upstox_configured
 
 
 @lru_cache
