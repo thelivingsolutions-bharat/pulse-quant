@@ -19,9 +19,11 @@ from app.models import (
     ConvictionStock,
     DataStatus,
     FiiDiiFlowSnapshot,
+    FnoPlan,
     IndexGamePlan,
     MarketEvent,
     OptionChainSnapshot,
+    PlanReasoning,
     Quote,
     SectorSnapshot,
     StockOptionPositioning,
@@ -241,18 +243,21 @@ def score_conviction_stock(
         stop = min(pd["pdl"], cpr["bc"], quote.ltp * 0.985)
         t1 = entry + (entry - stop) * 1.4
         t2 = entry + (entry - stop) * 2.1
+        t3 = entry + (entry - stop) * 2.8
         bias = "LONG"
     elif tier in {TIER_BEARISH, TIER_HIGHLY_BEARISH}:
         entry = min(quote.ltp, pd["pdl"], cpr["bc"])
         stop = max(pd["pdh"], cpr["tc"], quote.ltp * 1.015)
         t1 = entry - (stop - entry) * 1.4
         t2 = entry - (stop - entry) * 2.1
+        t3 = entry - (stop - entry) * 2.8
         bias = "SHORT"
     else:
         entry = quote.ltp
         stop = pd["pdl"]
         t1 = pd["pdh"]
         t2 = cpr["r1"]
+        t3 = cpr["r1"] + (cpr["r1"] - cpr["pivot"])
         bias = "NEUTRAL"
 
     breakdown = ConvictionBreakdown(
@@ -275,7 +280,50 @@ def score_conviction_stock(
         stop_loss=_round(stop),
         target_1=_round(t1),
         target_2=_round(t2),
-        target_zones=[_round(t1), _round(t2)],
+        target_3=_round(t3),
+        target_zones=[_round(t1), _round(t2), _round(t3)],
+        reasoning=PlanReasoning(
+            thesis=f"{quote.symbol} {tier}: {bias} bias from F&O, sector, and higher-timeframe structure.",
+            confluence_score=total,
+            breakdown={
+                "option_positioning": round(option_points, 1),
+                "bulk_deals": round(deal_points, 1),
+                "sector_leadership": round(sector_points, 1),
+                "technical_structure": round(tech_points, 1),
+                "fundamentals": round(fund_points, 1),
+                "news_catalyst": round(news_points, 1),
+            },
+            technical=[
+                f"15m/30m bias {htf_bias}",
+                f"ADX {float(htf.get('adx') or 0):.1f}, SuperTrend {'bullish' if float(htf.get('supertrend_dir') or 0) > 0 else 'bearish'}",
+                f"CPR pivot {cpr['pivot']:.2f}, TC {cpr['tc']:.2f}, BC {cpr['bc']:.2f}",
+                f"PDH {prev_high:.2f} / PDL {prev_low:.2f} / PDC {prev_close:.2f}",
+                f"Spot {quote.ltp:.2f}, day change {quote.change_pct:+.2f}%",
+                *[str(item) for item in list(htf.get("reasons") or [])[:4]],
+            ],
+            options=[
+                f"Buildup {option_row.buildup}, bias {option_row.bias}",
+                f"PCR {option_row.pcr:.2f}",
+                option_row.summary,
+            ],
+            context=[
+                f"Sector {sector_name}",
+                f"Deals {deal_accumulation or 'none'}",
+                f"Fundamentals composite {fin['composite']}",
+                catalyst or "No stock-specific catalyst",
+                "Event risk into the next session" if event_risk else "No gating event risk",
+            ],
+            execution={
+                "trigger": _round(entry),
+                "entry_zone": f"{_round(min(entry, quote.ltp))} – {_round(max(entry, quote.ltp))}",
+                "stop_loss": _round(stop),
+                "target_1": _round(t1),
+                "target_2": _round(t2),
+                "target_3": _round(t3),
+                "invalidation": _round(stop),
+                "risk_reward": round(abs(t1 - entry) / abs(entry - stop), 2) if entry != stop else 0.0,
+            },
+        ),
         option_setup=option_row.buildup,
         deal_setup=deal_accumulation or "none",
         sector=sector_name,
@@ -366,10 +414,17 @@ def build_index_plan(
     ]
     if positioning is not None:
         rationale.append(str(getattr(positioning, "summary")))
+    call_wall = float(getattr(positioning, "call_wall", 0) or 0)
+    put_wall = float(getattr(positioning, "put_wall", 0) or 0)
+    max_pain = float(getattr(positioning, "max_pain", 0) or 0)
+    pcr = float(getattr(positioning, "pcr", 0) or 0)
+    risk = abs(quote.ltp - invalidation) or quote.ltp * 0.004
+    target = bullish_above + risk if primary != "Bearish" else bearish_below - risk
     return IndexGamePlan(
         instrument=instrument,
         display_name=DISPLAY_NAMES.get(instrument, instrument),
         primary_bias=primary,
+        spot=round(quote.ltp, 2),
         bullish_above=round(bullish_above, 2),
         bearish_below=round(bearish_below, 2),
         support_zones=support,
@@ -379,10 +434,107 @@ def build_index_plan(
         strike_focus=strike_focus,
         expected_range_low=round(low, 2),
         expected_range_high=round(high, 2),
+        call_wall=round(call_wall, 2),
+        put_wall=round(put_wall, 2),
+        max_pain=round(max_pain, 2),
+        pcr=round(pcr, 3),
         catalysts=list(event_pack["reasons"])[:3],  # type: ignore[arg-type]
         event_risk=bool(event_pack["gating"]),
         rationale=rationale,
+        reasoning=PlanReasoning(
+            thesis=f"{DISPLAY_NAMES.get(instrument, instrument)} next-session bias is {primary}.",
+            confluence_score=round(50 + quote.change_pct * 8, 1),
+            breakdown={"price_structure": round(quote.change_pct, 2), "institutional_regime": 1.0 if primary != "Neutral" else 0.0},
+            technical=[
+                f"Spot {quote.ltp:.2f}, session OHLC {quote.open:.2f}/{quote.high:.2f}/{quote.low:.2f}/{quote.close:.2f}",
+                f"PDH {prev_high:.2f} / PDL {prev_low:.2f} / PDC {prev_close:.2f}",
+                f"CPR pivot {cpr['pivot']:.2f}, TC {cpr['tc']:.2f}, BC {cpr['bc']:.2f}",
+                f"Bullish above {bullish_above:.2f}, bearish below {bearish_below:.2f}",
+            ],
+            options=[
+                f"PCR {pcr:.2f}, max pain {max_pain:.0f}" if pcr or max_pain else "No index option chain; use futures around the trigger",
+                f"Put wall {put_wall:.0f}, call wall {call_wall:.0f}" if call_wall or put_wall else strike_focus,
+                str(getattr(positioning, "summary", strike_focus)),
+            ],
+            context=[
+                f"Institutional regime: {bias_regime}",
+                *list(event_pack["reasons"])[:3],  # type: ignore[arg-type]
+            ],
+            execution={
+                "trigger": round(bullish_above if primary != "Bearish" else bearish_below, 2),
+                "entry_zone": f"{round(bearish_below, 2)} – {round(bullish_above, 2)}",
+                "stop_loss": round(invalidation, 2),
+                "target_1": round(target, 2),
+                "target_2": round(target + (risk if primary != "Bearish" else -risk), 2),
+                "target_3": round(target + (2 * risk if primary != "Bearish" else -2 * risk), 2),
+                "invalidation": round(invalidation, 2),
+                "risk_reward": 1.4,
+            },
+        ),
     )
+
+
+def _build_fno_plans(index_plans: Sequence[IndexGamePlan], book: Sequence[ConvictionStock], india_vix: float) -> List[FnoPlan]:
+    plans: List[FnoPlan] = []
+    vix_note = f"India VIX {india_vix:.2f} — {'elevated premium' if india_vix >= 16 else 'contained premium'}"
+    for item in index_plans:
+        bullish = item.primary_bias != "Bearish"
+        direction = "CE" if bullish else "PE"
+        if item.instrument == "CRUDEOIL":
+            direction = "LONG" if item.primary_bias != "Bearish" else "SHORT"
+        contract = item.strike_focus if item.instrument != "CRUDEOIL" else f"MCX Crude Oil futures {direction}"
+        trigger = item.bullish_above if bullish else item.bearish_below
+        stop = item.invalidation
+        step = 100.0 if item.instrument in {"SENSEX", "BANKNIFTY"} else 50.0
+        strike = round((item.spot or trigger) / step) * step
+        if item.instrument != "CRUDEOIL":
+            contract = f"{item.display_name} {int(strike)} {direction}"
+        risk = min(abs(trigger - stop) or item.spot * 0.006, max(item.spot * 0.008, 1))
+        t1 = trigger + risk * 1.4 if bullish else trigger - risk * 1.4
+        t2 = trigger + risk * 2.1 if bullish else trigger - risk * 2.1
+        plans.append(
+            FnoPlan(
+                id=f"fno-{item.instrument}",
+                kind="index",
+                instrument=item.instrument,
+                display_name=item.display_name,
+                direction=direction,
+                contract=contract,
+                buildup=item.primary_bias,
+                pcr=item.pcr,
+                iv_note=vix_note,
+                trigger=round(trigger, 2),
+                stop_loss=round(stop, 2),
+                target_1=round(t1, 2),
+                target_2=round(t2, 2),
+                reasoning=item.reasoning,
+            )
+        )
+    buildup_names = {"Long Buildup", "Short Covering", "Short Buildup", "Long Unwinding"}
+    stock_rows = [row for row in book if row.option_setup in buildup_names]
+    if len(stock_rows) < 8:
+        stock_rows = list(book)
+    for row in stock_rows[:12]:
+        direction = "LONG" if row.bias != "SHORT" else "SHORT"
+        plans.append(
+            FnoPlan(
+                id=f"fno-{row.symbol}",
+                kind="stock",
+                instrument=row.symbol,
+                display_name=row.symbol,
+                direction=direction,
+                contract=f"{row.symbol} futures / ATM {'CE' if direction == 'LONG' else 'PE'}",
+                buildup=row.option_setup,
+                pcr=0.0,
+                iv_note=vix_note,
+                trigger=row.entry_trigger,
+                stop_loss=row.stop_loss,
+                target_1=row.target_1,
+                target_2=row.target_2,
+                reasoning=row.reasoning,
+            )
+        )
+    return plans
 
 
 async def generate_trading_plan(
@@ -406,10 +558,14 @@ async def generate_trading_plan(
     nifty_pos = analyze_index_positioning(nifty_chain)
     sensex_pos = analyze_index_positioning(sensex_chain)
 
-    stock_quotes = [quotes[symbol] for symbol in quotes if symbol not in DISPLAY_NAMES and symbol not in {s.symbol for s in sectors}]
-    # Prefer Nifty names present in quotes.
     from app.universe import NIFTY_50
 
+    for symbol in [*NIFTY_50, "NIFTY", "SENSEX", "BANKNIFTY", "CRUDEOIL", "INDIAVIX"]:
+        if symbol not in quotes:
+            try:
+                quotes[symbol] = await provider.get_quote(symbol)
+            except Exception:
+                continue
     stock_quotes = [quotes[s] for s in NIFTY_50 if s in quotes]
     positioning = rank_stock_positioning(stock_quotes)
     pos_map = {row.symbol: row for row in positioning}
@@ -425,14 +581,20 @@ async def generate_trading_plan(
         candidates.append((interest, quote, option_row, deal))
     candidates.sort(key=lambda item: item[0], reverse=True)
 
-    for _, quote, option_row, deal in candidates[:18]:
-        prev = await provider.get_previous_day(quote.symbol)
-        htf = analyze_htf(
-            await provider.get_candles(quote.symbol, "15m", 90),
-            await provider.get_candles(quote.symbol, "30m", 80),
-        )
+    async def score_one(quote, option_row, deal) -> ConvictionStock:
+        try:
+            prev = await provider.get_previous_day(quote.symbol)
+        except Exception:
+            prev = {"high": quote.high, "low": quote.low, "close": quote.prev_close or quote.ltp}
+        try:
+            htf = analyze_htf(
+                await provider.get_candles(quote.symbol, "15m", 90),
+                await provider.get_candles(quote.symbol, "30m", 80),
+            )
+        except Exception:
+            htf = {"bias": "neutral", "score": 6.0, "reasons": ["HTF candles unavailable"], "adx": 0.0, "supertrend_dir": 0.0}
         sector = sector_map.get(parent_sector(quote.symbol))
-        row = score_conviction_stock(
+        return score_conviction_stock(
             quote=quote,
             option_row=option_row,
             deal_accumulation=deal.accumulation if deal else "none",
@@ -444,7 +606,16 @@ async def generate_trading_plan(
             prev_low=prev["low"],
             prev_close=prev["close"],
         )
-        conviction_rows.append(row)
+
+    import asyncio
+
+    gate = asyncio.Semaphore(4)
+
+    async def guarded(quote, option_row, deal) -> ConvictionStock:
+        async with gate:
+            return await score_one(quote, option_row, deal)
+
+    conviction_rows = list(await asyncio.gather(*(guarded(quote, option_row, deal) for _, quote, option_row, deal in candidates)))
 
     book = rank_conviction_book(conviction_rows)
     highly_bullish = [row for row in book if row.tier == TIER_HIGHLY_BULLISH]
@@ -472,10 +643,27 @@ async def generate_trading_plan(
             )
         )
 
+    bank_chain = None
+    try:
+        bank_chain = await provider.get_option_chain("BANKNIFTY")
+    except Exception:
+        bank_chain = None
+    bank_pos = analyze_index_positioning(bank_chain) if bank_chain is not None else None
+
     index_plans = []
-    for symbol, positioning_row in (("NIFTY", nifty_pos), ("SENSEX", sensex_pos), ("CRUDEOIL", None)):
-        quote = quotes[symbol]
-        prev = await provider.get_previous_day(symbol)
+    for symbol, positioning_row in (
+        ("NIFTY", nifty_pos),
+        ("SENSEX", sensex_pos),
+        ("BANKNIFTY", bank_pos),
+        ("CRUDEOIL", None),
+    ):
+        quote = quotes.get(symbol)
+        if quote is None:
+            continue
+        try:
+            prev = await provider.get_previous_day(symbol)
+        except Exception:
+            prev = {"high": quote.high, "low": quote.low, "close": quote.prev_close or quote.ltp}
         index_plans.append(
             build_index_plan(
                 symbol,
@@ -489,6 +677,8 @@ async def generate_trading_plan(
                 atr_proxy=quote.ltp * 0.008,
             )
         )
+
+    fno_plans = _build_fno_plans(index_plans, book, nifty_chain.india_vix)
 
     headline = (
         f"{bias.regime}: {len(highly_bullish)} highly bullish / {len(bullish)} bullish names for {next_plan_date(now)}"
@@ -507,6 +697,7 @@ async def generate_trading_plan(
         bulk_deals=deals,
         deal_scores=deal_scores,
         index_plans=index_plans,
+        fno_plans=fno_plans,
         watchlist=watchlist,
         conviction_book=book,
         bullish_for_tomorrow=bullish_for_tomorrow,

@@ -277,10 +277,21 @@ class DealScore(BaseModel):
     summary: str
 
 
+class PlanReasoning(BaseModel):
+    thesis: str = ""
+    confluence_score: float = 0.0
+    breakdown: Dict[str, float] = Field(default_factory=dict)
+    technical: List[str] = Field(default_factory=list)
+    options: List[str] = Field(default_factory=list)
+    context: List[str] = Field(default_factory=list)
+    execution: Dict[str, Any] = Field(default_factory=dict)
+
+
 class IndexGamePlan(BaseModel):
     instrument: str
     display_name: str
     primary_bias: str
+    spot: float = 0.0
     bullish_above: float
     bearish_below: float
     support_zones: List[float] = Field(default_factory=list)
@@ -290,9 +301,31 @@ class IndexGamePlan(BaseModel):
     strike_focus: str
     expected_range_low: float
     expected_range_high: float
+    call_wall: float = 0.0
+    put_wall: float = 0.0
+    max_pain: float = 0.0
+    pcr: float = 0.0
     catalysts: List[str] = Field(default_factory=list)
     event_risk: bool = False
     rationale: List[str] = Field(default_factory=list)
+    reasoning: Optional[PlanReasoning] = None
+
+
+class FnoPlan(BaseModel):
+    id: str
+    kind: str
+    instrument: str
+    display_name: str
+    direction: str
+    contract: str
+    buildup: str = ""
+    pcr: float = 0.0
+    iv_note: str = ""
+    trigger: float
+    stop_loss: float
+    target_1: float
+    target_2: float
+    reasoning: Optional[PlanReasoning] = None
 
 
 class WatchlistStock(BaseModel):
@@ -332,7 +365,9 @@ class ConvictionStock(BaseModel):
     stop_loss: float
     target_1: float
     target_2: float
+    target_3: float = 0.0
     target_zones: List[float] = Field(default_factory=list)
+    reasoning: Optional[PlanReasoning] = None
     option_setup: str
     deal_setup: str
     sector: str
@@ -357,6 +392,7 @@ class TradingPlan(BaseModel):
     bulk_deals: List[BulkBlockDeal] = Field(default_factory=list)
     deal_scores: List[DealScore] = Field(default_factory=list)
     index_plans: List[IndexGamePlan] = Field(default_factory=list)
+    fno_plans: List[FnoPlan] = Field(default_factory=list)
     watchlist: List[WatchlistStock] = Field(default_factory=list)
     conviction_book: List[ConvictionStock] = Field(default_factory=list)
     bullish_for_tomorrow: List[ConvictionStock] = Field(default_factory=list)
