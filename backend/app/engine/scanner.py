@@ -17,7 +17,7 @@ from app.engine.plan import generate_trading_plan
 from app.engine.scoring import score_setup
 from app.providers.deals import DemoDealDataProvider, HttpDealDataProvider
 from app.providers.flows import DemoFlowDataProvider, HttpFlowDataProvider
-from app.market_hours import is_cash_market_open
+from app.market_hours import is_cash_market_open, session_date_label
 from app.models import (
     DashboardSnapshot,
     DataStatus,
@@ -184,8 +184,13 @@ class ScanEngine:
             if isinstance(self.provider, UpstoxMarketDataProvider):
                 await self.provider.prepare()
             quotes = await self.provider.get_quotes(strip_symbols + NIFTY_50)
+            missing = [symbol for symbol in strip_symbols if symbol not in quotes]
+            if missing:
+                raise RuntimeError(f"Upstox quote missing for {', '.join(missing)}")
+            constituents = [quotes[symbol] for symbol in NIFTY_50 if symbol in quotes]
+            if not constituents:
+                raise RuntimeError("Upstox returned no Nifty constituent quotes")
             nifty = quotes["NIFTY"]
-            constituents = [quotes[s] for s in NIFTY_50]
             breadth = compute_breadth(constituents)
 
             async def sector_row(code: str, name: str) -> Optional[SectorSnapshot]:
@@ -301,6 +306,7 @@ class ScanEngine:
                 generated_at=datetime.now(timezone.utc),
                 data_status=data_status,
                 data_reason=data_reason,
+                session_date=session_date_label(),
                 regime=regime,
                 regime_detail=regime_detail,
                 market_strip=[
@@ -374,7 +380,7 @@ class ScanEngine:
         if strip_real and not self.provider._circuit_open:
             if is_cash_market_open():
                 return DataStatus.LIVE, "Live Upstox quotes"
-            return DataStatus.EOD, "Live (EOD / Market Closed)"
+            return DataStatus.EOD, f"EOD · {session_date_label()}"
         reason = self.provider.status_reason
         if not reason or reason == "Waiting for first Upstox quote" or WAITING_FOR_UPSTOX in reason:
             reason = "Upstox request failed"

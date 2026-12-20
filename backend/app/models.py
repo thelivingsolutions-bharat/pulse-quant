@@ -349,6 +349,7 @@ class TradingPlan(BaseModel):
     session_label: str
     generated_at: datetime
     data_status: DataStatus
+    session_date: str = ""
     institutional_flow: FiiDiiFlowSnapshot
     institutional_bias: InstitutionalBias
     index_positioning: List[IndexOptionPositioning] = Field(default_factory=list)
@@ -383,6 +384,7 @@ class DashboardSnapshot(BaseModel):
     generated_at: datetime
     data_status: DataStatus
     data_reason: str = "Demo simulation data"
+    session_date: str = ""
     regime: MarketRegime
     regime_detail: str
     market_strip: List[MarketStripItem]

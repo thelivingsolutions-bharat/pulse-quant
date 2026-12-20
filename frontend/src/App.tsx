@@ -179,7 +179,11 @@ export default function App() {
           <span className={`status-pill ${data.data_status}`} title={data.data_reason || ""}>
             {data.data_status === "live" ? "LIVE" : data.data_status === "eod" ? "Live (EOD / Market Closed)" : "DEMO"}
           </span>
-          {data.data_reason ? <span className="muted tiny data-reason">{data.data_reason}</span> : null}
+          {data.data_status === "eod" && data.session_date ? (
+            <span className="muted tiny data-reason">EOD · {data.session_date}</span>
+          ) : data.data_reason ? (
+            <span className="muted tiny data-reason">{data.data_reason}</span>
+          ) : null}
           <span className={`status-pill ${connected ? "live" : "demo"}`}>{connected ? "STREAM" : "POLL"}</span>
           <span className="clock">{fmtTime(data.generated_at)} IST</span>
           <button

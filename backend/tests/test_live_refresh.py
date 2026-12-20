@@ -55,8 +55,27 @@ async def test_mocked_eod_scan_uses_real_strip_prices(monkeypatch):
     async def fake_chain(underlying):
         return await demo.get_option_chain(underlying)
 
+    async def fake_quote(symbol):
+        from app.models import Quote
+        close = closes.get(symbol, 1000.0 + (sum(ord(ch) for ch in symbol) % 200))
+        provider.mark_live()
+        provider.real_quotes.add(symbol)
+        return Quote(
+            symbol=symbol,
+            name=symbol,
+            ltp=close,
+            open=close,
+            high=close,
+            low=close,
+            close=close,
+            prev_close=close,
+            change=0,
+            change_pct=0,
+        )
+
     monkeypatch.setattr(provider, "prepare", fake_prepare)
     monkeypatch.setattr(provider, "get_candles", fake_candles)
+    monkeypatch.setattr(provider, "get_quote", fake_quote)
     monkeypatch.setattr(provider, "get_option_chain", fake_chain)
     monkeypatch.setattr("app.providers.upstox.is_cash_market_open", lambda now=None: False)
     monkeypatch.setattr("app.engine.scanner.is_cash_market_open", lambda now=None: False)
@@ -64,7 +83,10 @@ async def test_mocked_eod_scan_uses_real_strip_prices(monkeypatch):
     snapshot = await engine.scan_once()
     strip = {item.symbol: item.ltp for item in snapshot.market_strip}
     assert snapshot.data_status == DataStatus.EOD
-    assert snapshot.data_reason == "Live (EOD / Market Closed)"
+    assert snapshot.data_reason.startswith("EOD · ")
+    assert snapshot.session_date
+    assert snapshot.trading_plan is not None
+    assert snapshot.trading_plan.session_date == snapshot.session_date
     assert strip["NIFTY"] == 25728.55
     assert strip["SENSEX"] == 83654.40
     assert strip["BANKNIFTY"] == 63909.60

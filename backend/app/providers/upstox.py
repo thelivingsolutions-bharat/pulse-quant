@@ -51,6 +51,23 @@ INSTRUMENT_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exch
 WAITING_REASON = "Waiting for first Upstox quote"
 
 
+def normalize_candles(candles: List[Candle]) -> List[Candle]:
+    """Sort ascending and keep the last print for each timestamp."""
+    by_ts: Dict[datetime, Candle] = {}
+    for candle in candles:
+        by_ts[candle.ts] = candle
+    return [by_ts[ts] for ts in sorted(by_ts)]
+
+
+def candles_through_session(candles: List[Candle], session_date) -> List[Candle]:
+    kept = []
+    for candle in normalize_candles(candles):
+        stamp = candle.ts.astimezone(IST) if candle.ts.tzinfo else candle.ts.replace(tzinfo=IST)
+        if stamp.date() <= session_date:
+            kept.append(candle)
+    return kept
+
+
 class RateLimiter:
     def __init__(self, max_calls: int = 10, period: float = 1.0) -> None:
         self.max_calls = max_calls
@@ -222,6 +239,8 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         if crude:
             crude.sort(key=lambda item: item[0])
             self._instrument_cache["CRUDEOIL"] = crude[0][1]
+        else:
+            self._instrument_cache.pop("CRUDEOIL", None)
 
     async def _probe_auth(self) -> None:
         try:
@@ -316,60 +335,110 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         prev_close = daily[-2].close if len(daily) >= 2 else session.open
         return self._quote_from_candle(symbol, session, prev_close)
 
+    def _quote_row(self, data: Any, key: str) -> Dict[str, Any]:
+        if not isinstance(data, dict) or not data:
+            raise ValueError("empty quote")
+        if "last_price" in data or "ltp" in data:
+            return data
+        wanted = key.replace("|", ":")
+        for candidate, row in data.items():
+            if not isinstance(row, dict):
+                continue
+            token = str(row.get("instrument_token") or candidate)
+            if candidate in {key, wanted} or token in {key, wanted}:
+                return row
+        row = next(iter(data.values()))
+        if not isinstance(row, dict):
+            raise ValueError("empty quote")
+        return row
+
+    async def _market_quote(self, symbol: str) -> Quote:
+        key = self.instrument_key(symbol)
+        data = await self._get("/v2/market-quote/quotes", params={"instrument_key": key})
+        row = self._quote_row(data, key)
+        ohlc = row.get("ohlc") or {}
+        ltp = float(row.get("last_price") or row.get("ltp") or 0)
+        if ltp <= 0:
+            raise ValueError("quote returned no price")
+        prev = float(ohlc.get("close") or row.get("close") or 0)
+        if row.get("net_change") is not None:
+            change = float(row.get("net_change") or 0)
+        else:
+            change = ltp - prev if prev else 0.0
+        if prev <= 0:
+            prev = ltp - change if change else ltp
+        return Quote(
+            symbol=symbol,
+            name=DISPLAY_NAMES.get(symbol, symbol),
+            ltp=ltp,
+            open=float(ohlc.get("open") or ltp),
+            high=float(ohlc.get("high") or ltp),
+            low=float(ohlc.get("low") or ltp),
+            close=ltp,
+            prev_close=prev,
+            change=round(change, 2),
+            change_pct=round((change / prev) * 100, 2) if prev else 0.0,
+            volume=float(row.get("volume") or 0),
+            instrument_key=key,
+        )
+
+    async def _session_trade_quote(self, symbol: str) -> Quote:
+        """Last traded price from the completed session, not the daily settlement close."""
+        daily = await self.get_candles(symbol, "1d", 5)
+        if not daily or not self._candle_ok.get((symbol, "1d")):
+            raise ValueError(self.status_reason or "no historical candles")
+        session = daily[-1]
+        prev_close = daily[-2].close if len(daily) >= 2 else session.open
+        intraday = await self.get_candles(symbol, "1m", 8)
+        trade = intraday[-1] if intraday and self._candle_ok.get((symbol, "1m")) else session
+        quote = self._quote_from_candle(symbol, trade, prev_close)
+        quote.open = session.open
+        quote.high = session.high
+        quote.low = session.low
+        return quote
+
     async def get_quote(self, symbol: str) -> Quote:
         if self._circuit_open:
             self.real_quotes.discard(symbol)
             return await self.fallback.get_quote(symbol)
-        if not is_cash_market_open():
+        try:
+            quote_row = await self._market_quote(symbol)
+            self.real_quotes.add(symbol)
+            self.mark_live()
+            return quote_row
+        except Exception as quote_exc:
+            if isinstance(quote_exc, PermissionError):
+                self._circuit_open = True
+            if self._circuit_open:
+                self.real_quotes.discard(symbol)
+                if not str(self.status_reason).startswith("Upstox"):
+                    self.mark_fallback(safe_upstox_reason(quote_exc, secret=self._secret))
+                return await self.fallback.get_quote(symbol)
             try:
-                quote_row = await self._eod_quote(symbol)
+                quote_row = await self._session_trade_quote(symbol)
                 self.real_quotes.add(symbol)
                 self.mark_live()
                 return quote_row
             except Exception as exc:
                 self.real_quotes.discard(symbol)
                 if not str(self.status_reason).startswith("Upstox"):
-                    self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
-                return await self.fallback.get_quote(symbol)
-        try:
-            key = self.instrument_key(symbol)
-            data = await self._get("/v2/market-quote/quotes", params={"instrument_key": key})
-            row = next(iter(data.values())) if isinstance(data, dict) else data
-            ohlc = row.get("ohlc", {})
-            ltp = float(row.get("last_price") or row.get("ltp") or 0)
-            prev = float(ohlc.get("close") or row.get("close") or ltp)
-            change = ltp - prev
-            quote_row = Quote(
-                symbol=symbol,
-                name=DISPLAY_NAMES.get(symbol, symbol),
-                ltp=ltp,
-                open=float(ohlc.get("open") or ltp),
-                high=float(ohlc.get("high") or ltp),
-                low=float(ohlc.get("low") or ltp),
-                close=ltp,
-                prev_close=prev,
-                change=round(change, 2),
-                change_pct=round((change / prev) * 100, 2) if prev else 0.0,
-                volume=float(row.get("volume") or 0),
-                instrument_key=key,
-            )
-            self.real_quotes.add(symbol)
-            return quote_row
-        except Exception as exc:
-            self.real_quotes.discard(symbol)
-            if not str(self.status_reason).startswith("Upstox"):
-                self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
-            return await self.fallback.get_quote(symbol)
+                    self.mark_fallback(safe_upstox_reason(exc or quote_exc, secret=self._secret))
+                # Live mode must not paint a demo LTP over a failed Upstox read.
+                raise
 
     async def get_quotes(self, symbols: List[str]) -> Dict[str, Quote]:
         semaphore = asyncio.Semaphore(6)
 
-        async def one(symbol: str) -> tuple[str, Quote]:
+        async def one(symbol: str) -> tuple[str, Optional[Quote]]:
             async with semaphore:
-                return symbol, await self.get_quote(symbol)
+                try:
+                    return symbol, await self.get_quote(symbol)
+                except Exception:
+                    logger.warning("Upstox quote unavailable for %s", symbol)
+                    return symbol, None
 
         pairs = await asyncio.gather(*(one(symbol) for symbol in symbols))
-        return dict(pairs)
+        return {symbol: quote for symbol, quote in pairs if quote is not None}
 
     def _parse_candles(self, rows: List[Any]) -> List[Candle]:
         candles: List[Candle] = []
@@ -384,8 +453,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                     volume=float(row[5] if len(row) > 5 else 0),
                 )
             )
-        candles.sort(key=lambda c: c.ts)
-        return candles
+        return normalize_candles(candles)
 
     async def get_candles(self, symbol: str, timeframe: str, limit: int = 120) -> List[Candle]:
         if self._circuit_open:
@@ -417,13 +485,15 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                         f"/v2/historical-candle/{key}/{v2_interval}/{to_date.isoformat()}/{from_date.isoformat()}"
                     )
                 rows = data.get("candles", []) if isinstance(data, dict) else []
-                candles = self._parse_candles(rows)
+                candles = candles_through_session(self._parse_candles(rows), to_date)
                 if len(candles) < 20 and is_cash_market_open() and timeframe in V2_CANDLE:
                     intra = await self._get(f"/v2/historical-candle/intraday/{key}/{V2_CANDLE[timeframe]}")
                     candles.extend(self._parse_candles(intra.get("candles", []) if isinstance(intra, dict) else []))
-                    candles.sort(key=lambda c: c.ts)
+                    candles = candles_through_session(candles, to_date)
                 if not candles:
                     raise ValueError("empty historical candles")
+                if timeframe == "1d" and candles[-1].ts.astimezone(IST).date() < to_date:
+                    logger.warning("Upstox daily candle for %s is older than %s", symbol, to_date.isoformat())
                 self._candle_ok[(symbol, timeframe)] = True
                 self._candle_cache[cache_key] = (time.monotonic(), candles)
                 self.mark_live()
@@ -432,12 +502,16 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 self._candle_ok[(symbol, timeframe)] = False
                 if not str(self.status_reason).startswith("Upstox"):
                     self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
-                return await self.fallback.get_candles(symbol, timeframe, limit)
+                if self._circuit_open:
+                    return await self.fallback.get_candles(symbol, timeframe, limit)
+                raise
 
     async def get_previous_day(self, symbol: str) -> Dict[str, float]:
         candles = await self.get_candles(symbol, "1d", 5)
         if not candles or not self._candle_ok.get((symbol, "1d")):
-            return await self.fallback.get_previous_day(symbol)
+            if self._circuit_open:
+                return await self.fallback.get_previous_day(symbol)
+            raise ValueError(self.status_reason or "no historical candles")
         if is_cash_market_open() and len(candles) >= 2:
             prev = candles[-2]
         else:
@@ -512,4 +586,6 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         except Exception as exc:
             if not str(self.status_reason).startswith("Upstox"):
                 self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
-            return await self.fallback.get_option_chain(underlying)
+            if self._circuit_open:
+                return await self.fallback.get_option_chain(underlying)
+            raise

@@ -28,6 +28,7 @@ from app.models import (
     TradingPlan,
     WatchlistStock,
 )
+from app.market_hours import session_date_label
 from app.universe import DISPLAY_NAMES, parent_sector
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -498,6 +499,7 @@ async def generate_trading_plan(
         session_label=session_label(now),
         generated_at=datetime.now(timezone.utc),
         data_status=data_status,
+        session_date=session_date_label(),
         institutional_flow=flow,
         institutional_bias=bias,
         index_positioning=[nifty_pos, sensex_pos],

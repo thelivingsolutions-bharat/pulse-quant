@@ -40,7 +40,11 @@ async def test_closed_market_uses_real_eod_candles_not_demo(monkeypatch):
         provider._candle_ok[(symbol, timeframe)] = True
         return daily[-limit:]
 
+    async def no_quote(symbol):
+        raise ValueError("quote returned no price")
+
     monkeypatch.setattr(provider, "get_candles", fake_candles)
+    monkeypatch.setattr(provider, "_market_quote", no_quote)
     monkeypatch.setattr("app.providers.upstox.is_cash_market_open", lambda now=None: False)
 
     quote = await provider.get_quote("NIFTY")

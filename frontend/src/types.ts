@@ -257,6 +257,7 @@ export interface TradingPlan {
   session_label: string;
   generated_at: string;
   data_status: DataStatus;
+  session_date?: string;
   institutional_flow: FiiDiiFlowSnapshot;
   institutional_bias: InstitutionalBias;
   index_positioning: IndexOptionPositioning[];
@@ -291,6 +292,7 @@ export interface DashboardSnapshot {
   generated_at: string;
   data_status: DataStatus;
   data_reason?: string;
+  session_date?: string;
   regime: MarketRegime;
   regime_detail: string;
   market_strip: MarketStripItem[];
