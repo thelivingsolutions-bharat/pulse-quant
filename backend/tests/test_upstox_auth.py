@@ -51,6 +51,7 @@ async def test_failed_live_quote_falls_back_with_safe_reason(monkeypatch):
         raise PermissionError("Upstox rejected the API key")
 
     monkeypatch.setattr(provider, "_get", boom)
+    monkeypatch.setattr("app.providers.upstox.is_cash_market_open", lambda now=None: True)
     quote = await provider.get_quote("NIFTY")
     assert quote.ltp > 0
     assert provider.status == "demo"

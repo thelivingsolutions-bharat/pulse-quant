@@ -7,8 +7,11 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import httpx
+
+from app.market_hours import is_cash_market_open, last_completed_session_date
 
 from app.config import Settings
 from app.engine.options import (
@@ -89,8 +92,12 @@ class UpstoxMarketDataProvider(MarketDataProvider):
         self._instrument_cache: Dict[str, str] = dict(INDEX_INSTRUMENTS)
 
     def mark_live(self) -> None:
-        self.status = "live"
-        self.status_reason = "Live Upstox quotes"
+        if is_cash_market_open():
+            self.status = "live"
+            self.status_reason = "Live Upstox quotes"
+        else:
+            self.status = "eod"
+            self.status_reason = "Live (EOD / Market Closed)"
 
     def mark_fallback(self, reason: str) -> None:
         self.status = "demo"
@@ -135,7 +142,43 @@ class UpstoxMarketDataProvider(MarketDataProvider):
             logger.warning("Upstox request failed for %s: %s", path, reason)
             raise
 
+    def _encode_key(self, symbol: str) -> str:
+        return quote(self.instrument_key(symbol), safe="")
+
+    def _quote_from_candle(self, symbol: str, candle: Candle, prev_close: float) -> Quote:
+        change = candle.close - prev_close
+        return Quote(
+            symbol=symbol,
+            name=DISPLAY_NAMES.get(symbol, symbol),
+            ltp=candle.close,
+            open=candle.open,
+            high=candle.high,
+            low=candle.low,
+            close=candle.close,
+            prev_close=prev_close,
+            change=round(change, 2),
+            change_pct=round((change / prev_close) * 100, 2) if prev_close else 0.0,
+            volume=candle.volume,
+            instrument_key=self.instrument_key(symbol),
+        )
+
+    async def _eod_quote(self, symbol: str) -> Quote:
+        daily = await self.get_candles(symbol, "1d", 5)
+        if self.status == "demo" or not daily:
+            raise ValueError(self.status_reason or "no historical candles")
+        session = daily[-1]
+        prev_close = daily[-2].close if len(daily) >= 2 else session.open
+        self.mark_live()
+        return self._quote_from_candle(symbol, session, prev_close)
+
     async def get_quote(self, symbol: str) -> Quote:
+        if not is_cash_market_open():
+            try:
+                return await self._eod_quote(symbol)
+            except Exception as exc:
+                if self.status not in {"demo", "eod"} or self.status_reason == "Waiting for first Upstox quote":
+                    self.mark_fallback(safe_upstox_reason(exc))
+                return await self.fallback.get_quote(symbol)
         try:
             key = self.instrument_key(symbol)
             data = await self._get("/v2/market-quote/quotes", params={"instrument_key": key})
@@ -171,12 +214,24 @@ class UpstoxMarketDataProvider(MarketDataProvider):
 
     async def get_candles(self, symbol: str, timeframe: str, limit: int = 120) -> List[Candle]:
         try:
-            key = self.instrument_key(symbol)
+            key = self._encode_key(symbol)
             interval = UPSTOX_INTERVAL.get(timeframe, "5minute")
-            to_date = datetime.now(IST).date()
-            from_date = to_date - timedelta(days=7 if timeframe != "1d" else 40)
+            to_date = datetime.now(IST).date() if is_cash_market_open() else last_completed_session_date()
+            from_date = to_date - timedelta(days=10 if timeframe != "1d" else 40)
             path = f"/v2/historical-candle/{key}/{interval}/{to_date.isoformat()}/{from_date.isoformat()}"
-            data = await self._get(path)
+            try:
+                data = await self._get(path)
+            except Exception:
+                if timeframe == "15m":
+                    data = await self._get(
+                        f"/v3/historical-candle/{key}/minutes/15/{to_date.isoformat()}/{from_date.isoformat()}"
+                    )
+                elif timeframe == "1d":
+                    data = await self._get(
+                        f"/v3/historical-candle/{key}/days/1/{to_date.isoformat()}/{from_date.isoformat()}"
+                    )
+                else:
+                    raise
             rows = data.get("candles", [])
             candles: List[Candle] = []
             for row in rows:
@@ -191,7 +246,7 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                     )
                 )
             candles.sort(key=lambda c: c.ts)
-            if len(candles) < 20:
+            if len(candles) < 20 and is_cash_market_open():
                 intra = await self._get(f"/v2/historical-candle/intraday/{key}/{interval}")
                 for row in intra.get("candles", []):
                     candles.append(
@@ -213,10 +268,14 @@ class UpstoxMarketDataProvider(MarketDataProvider):
 
     async def get_previous_day(self, symbol: str) -> Dict[str, float]:
         candles = await self.get_candles(symbol, "1d", 5)
-        if len(candles) >= 2:
+        if not candles:
+            return await self.fallback.get_previous_day(symbol)
+        # After the close or on a weekend, the latest daily bar is the last completed session.
+        if is_cash_market_open() and len(candles) >= 2:
             prev = candles[-2]
-            return {"high": prev.high, "low": prev.low, "close": prev.close, "open": prev.open}
-        return await self.fallback.get_previous_day(symbol)
+        else:
+            prev = candles[-1]
+        return {"high": prev.high, "low": prev.low, "close": prev.close, "open": prev.open}
 
     async def get_option_chain(self, underlying: str) -> OptionChainSnapshot:
         try:

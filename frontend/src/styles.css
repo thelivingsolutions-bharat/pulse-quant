@@ -61,6 +61,7 @@ body {
   letter-spacing: 0.08em;
 }
 .status-pill.live { color: var(--up); border-color: #245c48; }
+.status-pill.eod { color: var(--blue); border-color: #2d4d66; }
 .status-pill.demo { color: var(--gold); border-color: #5c4c28; }
 
 .strip {

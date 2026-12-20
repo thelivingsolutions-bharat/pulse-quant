@@ -42,6 +42,8 @@ TIER_HIGHLY_BEARISH = "Highly Bearish"
 def session_label(now: Optional[datetime] = None) -> str:
     now = now or datetime.now(IST)
     minutes = now.hour * 60 + now.minute
+    if now.weekday() >= 5:
+        return "EOD Next-Day"
     if minutes < 9 * 60 + 15:
         return "Pre-Market"
     if minutes >= 15 * 60 + 30:

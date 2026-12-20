@@ -185,7 +185,13 @@ class ScanEngine:
                 await evaluate(symbol, SignalCategory.INTRADAY_STOCKS, None, symbol)
 
             signals.sort(key=lambda s: s.confluence_score, reverse=True)
-            data_status = DataStatus.LIVE if getattr(self.provider, "status", "demo") == "live" else DataStatus.DEMO
+            provider_status = getattr(self.provider, "status", "demo")
+            if provider_status == "live":
+                data_status = DataStatus.LIVE
+            elif provider_status == "eod":
+                data_status = DataStatus.EOD
+            else:
+                data_status = DataStatus.DEMO
             data_reason = getattr(self.provider, "status_reason", "Demo simulation data")
             plan = await generate_trading_plan(
                 provider=self.provider,

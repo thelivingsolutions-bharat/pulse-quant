@@ -176,7 +176,7 @@ export default function App() {
             <button className={view === "plan" ? "active" : ""} onClick={() => setView("plan")}>Trading Plan</button>
           </div>
           <span className={`status-pill ${data.data_status}`} title={data.data_reason || ""}>
-            {data.data_status === "live" ? "LIVE" : "DEMO"}
+            {data.data_status === "live" ? "LIVE" : data.data_status === "eod" ? "Live (EOD / Market Closed)" : "DEMO"}
           </span>
           {data.data_reason ? <span className="muted tiny data-reason">{data.data_reason}</span> : null}
           <span className={`status-pill ${connected ? "live" : "demo"}`}>{connected ? "STREAM" : "POLL"}</span>

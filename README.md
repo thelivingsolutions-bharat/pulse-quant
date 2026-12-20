@@ -42,7 +42,7 @@ npm run dev
 
 Open [http://localhost:5173](http://localhost:5173). The API health check is [http://localhost:8000/api/health](http://localhost:8000/api/health).
 
-With no Upstox key, the scanner stays on simulated NSE/BSE/MCX data. Setting only `UPSTOX_API_KEY` switches the desk to live mode and sends that key as the Bearer credential. `/api/health` and the dashboard status pill report whether live quotes succeeded or fell back to demo, without exposing the key.
+With no Upstox key, the scanner stays on simulated NSE/BSE/MCX data. Setting only `UPSTOX_API_KEY` switches the desk to live mode and sends that key as the Bearer credential. On weekends and after the cash close, the client loads the last completed session's daily and 15-minute candles, closing spot, PDH/PDL/PDC, and option-chain walls, and the status badge reads `Live (EOD / Market Closed)`. `/api/health` and the dashboard status pill report whether live quotes succeeded or fell back to demo, without exposing the key.
 
 ### Single-process production serve
 

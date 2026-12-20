@@ -1,7 +1,7 @@
 export type Direction = "LONG" | "SHORT" | "CALL" | "PUT";
 export type SignalCategory = "nifty_options" | "sensex_options" | "intraday_stocks" | "crude_oil";
 export type MarketRegime = "Trending" | "Choppy" | "Event Caution";
-export type DataStatus = "live" | "demo";
+export type DataStatus = "live" | "demo" | "eod";
 
 export interface Quote {
   symbol: string;

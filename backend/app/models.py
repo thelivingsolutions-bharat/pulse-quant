@@ -30,6 +30,7 @@ class MarketRegime(str, Enum):
 class DataStatus(str, Enum):
     LIVE = "live"
     DEMO = "demo"
+    EOD = "eod"
 
 
 class OIBuildup(str, Enum):

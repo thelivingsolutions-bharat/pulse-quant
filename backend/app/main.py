@@ -57,7 +57,7 @@ async def health():
     return {
         "ok": True,
         "service": "pulse-quant",
-        "demo_mode": getattr(engine.provider, "status", "demo") != "live",
+        "demo_mode": getattr(engine.provider, "status", "demo") == "demo",
         "data_status": getattr(engine.provider, "status", "demo"),
         "data_reason": getattr(engine.provider, "status_reason", "Demo simulation data"),
         "upstox_configured": settings.upstox_configured,
