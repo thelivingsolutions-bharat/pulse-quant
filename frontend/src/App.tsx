@@ -80,13 +80,23 @@ export default function App() {
         return snapshot;
       });
       setError(null);
-      if (snapshot.data_status === "eod") startLiveUpdates("eod");
+      if (!snapshot.market_strip.length) startLiveUpdates("hydrating");
+      else startLiveUpdates(snapshot.data_status);
     };
+    let updateMode = "";
     const startLiveUpdates = (status: string) => {
+      if (updateMode === status) return;
+      updateMode = status;
       window.clearInterval(poll);
       socket?.close();
       socket = null;
       setConnected(false);
+      if (status === "hydrating") {
+        poll = window.setInterval(() => {
+          fetchDashboard().then(applySnapshot).catch(() => undefined);
+        }, 2000);
+        return;
+      }
       if (status === "eod") {
         poll = window.setInterval(() => {
           fetchDashboard().then(applySnapshot).catch(() => undefined);
@@ -115,7 +125,7 @@ export default function App() {
       .then((snapshot) => {
         if (!cancelled) {
           applySnapshot(snapshot);
-          startLiveUpdates(snapshot.data_status);
+          startLiveUpdates(snapshot.market_strip.length ? snapshot.data_status : "hydrating");
         }
       })
       .catch((err: Error) => {

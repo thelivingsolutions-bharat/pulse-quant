@@ -190,8 +190,7 @@ class ScanEngine:
             return {}
         self.hydrate_stage = "quotes"
         quotes = await self.provider.get_quotes(STRIP_SYMBOLS)
-        missing = [symbol for symbol in STRIP_SYMBOLS if symbol not in quotes]
-        if missing:
+        if not quotes:
             self.last_timeout = self.provider.status_reason or "Upstox quotes timeout"
             raise RuntimeError(self.last_timeout)
         stock_quotes = await self.provider.get_quotes(list(NIFTY_50))
@@ -210,6 +209,7 @@ class ScanEngine:
                 change_pct=quotes[symbol].change_pct,
             )
             for symbol in STRIP_SYMBOLS
+            if symbol in quotes
         ]
         constituents = [quotes[symbol] for symbol in NIFTY_50 if symbol in quotes]
         breadth = compute_breadth(constituents) if constituents else self.loading_snapshot().breadth
@@ -229,7 +229,7 @@ class ScanEngine:
         status = DataStatus.LIVE if is_cash_market_open() else DataStatus.EOD
         reason = "Live Upstox quotes" if status == DataStatus.LIVE else f"EOD · {session_date_label()}"
         plan = None
-        if constituents and all(symbol in quotes for symbol in ("NIFTY", "SENSEX", "BANKNIFTY", "CRUDEOIL")):
+        if constituents and "NIFTY" in quotes:
             try:
                 plan = await generate_baseline_plan(quotes=quotes, sectors=sectors, data_status=status)
             except Exception:
@@ -325,8 +325,9 @@ class ScanEngine:
                     self.hydrate_stage = "quotes"
                     self.note_attempt_failure(reason)
                     self._schedule_quote_retry()
-                    if self.latest is None:
+                    if not self._has_real_prices():
                         self.latest = self.loading_snapshot(reason)
+                        self.latest.regime_detail = reason
                     return self.latest
             self.hydrate_stage = "enrichment"
             try:
@@ -368,8 +369,8 @@ class ScanEngine:
         if self._has_real_prices():
             self.latest.data_reason = reason
         else:
-            self.latest.data_status = DataStatus.DEMO
-            self.latest.data_reason = reason
+            self.latest = self.loading_snapshot(reason)
+            self.latest.regime_detail = reason
 
     async def publish_demo_placeholder(self) -> DashboardSnapshot:
         if self.settings.use_live_market_data:

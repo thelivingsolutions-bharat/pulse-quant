@@ -29,7 +29,7 @@ from app.engine.options import (
 from app.models import Candle, OptionChainSnapshot, OptionStrike, Quote
 from app.providers.base import MarketDataProvider
 from app.providers.demo import DemoMarketDataProvider
-from app.universe import DISPLAY_NAMES, INDEX_INSTRUMENTS, NIFTY_50, SYMBOL_ALIASES
+from app.universe import DISPLAY_NAMES, INDEX_INSTRUMENTS, NIFTY_50, NIFTY_INSTRUMENT_KEYS, SYMBOL_ALIASES
 
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -47,7 +47,7 @@ V2_CANDLE = {
     "30m": "30minute",
     "1d": "day",
 }
-INSTRUMENT_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
+MCX_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/MCX.json.gz"
 WAITING_REASON = "Waiting for first Upstox quote"
 
 
@@ -165,6 +165,8 @@ class UpstoxMarketDataProvider(MarketDataProvider):
             },
         )
         self._instrument_cache: Dict[str, str] = dict(INDEX_INSTRUMENTS)
+        self._instrument_cache.update(NIFTY_INSTRUMENT_KEYS)
+        self._crude_task: Optional[asyncio.Task] = None
         self._candle_cache: Dict[Tuple[str, str, str], Tuple[float, List[Candle]]] = {}
         self._candle_ok: Dict[Tuple[str, str], bool] = {}
         self.real_quotes: set[str] = set()
@@ -193,35 +195,31 @@ class UpstoxMarketDataProvider(MarketDataProvider):
 
     async def prepare(self) -> None:
         async with self._prepare_lock:
-            if self._prepared:
+            if self._circuit_open and self.status_reason.startswith("Upstox HTTP 40"):
                 return
-            await self._load_instruments()
-            await self._probe_auth()
+            self._circuit_open = False
             self._prepared = True
+            if self._crude_task is None or self._crude_task.done():
+                self._crude_task = asyncio.create_task(self._load_crude_contract())
 
-    async def _load_instruments(self) -> None:
+    async def _load_crude_contract(self) -> None:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=12.0)) as client:
-                response = await client.get(INSTRUMENT_MASTER_URL)
+                response = await client.get(MCX_MASTER_URL)
                 response.raise_for_status()
-            rows = json.loads(gzip.decompress(response.content))
+            rows = await asyncio.to_thread(lambda: json.loads(gzip.decompress(response.content)))
         except Exception as exc:
-            logger.warning("Upstox instrument master unavailable: %s", type(exc).__name__)
+            logger.warning("MCX instrument master unavailable: %s", type(exc).__name__)
             return
-
-        equity: Dict[str, str] = {}
         crude: List[Tuple[datetime, str]] = []
         today = datetime.now(IST).date()
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            segment = row.get("segment")
-            key = row.get("instrument_key")
             symbol = row.get("trading_symbol")
-            if segment == "NSE_EQ" and symbol and key:
-                equity[str(symbol)] = str(key)
+            key = row.get("instrument_key")
             if (
-                segment == "MCX_FO"
+                row.get("segment") == "MCX_FO"
                 and row.get("instrument_type") == "FUT"
                 and str(symbol or "").startswith("CRUDEOIL FUT")
                 and key
@@ -230,42 +228,15 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 expiry = datetime.fromtimestamp(float(row["expiry"]) / 1000, IST)
                 if expiry.date() >= today:
                     crude.append((expiry, str(key)))
-        for symbol in NIFTY_50:
-            lookup = SYMBOL_ALIASES.get(symbol, symbol)
-            if lookup in equity:
-                self._instrument_cache[symbol] = equity[lookup]
-            elif symbol in equity:
-                self._instrument_cache[symbol] = equity[symbol]
         if crude:
             crude.sort(key=lambda item: item[0])
             self._instrument_cache["CRUDEOIL"] = crude[0][1]
-        else:
-            self._instrument_cache.pop("CRUDEOIL", None)
-
-    async def _probe_auth(self) -> None:
-        try:
-            await self.limiter.acquire()
-            response = await self._client.get(
-                "/v2/market-quote/ltp",
-                params={"instrument_key": "NSE_INDEX|Nifty 50"},
-            )
-        except Exception as exc:
-            self._auth_ok = False
-            self._circuit_open = True
-            self.mark_fallback(safe_upstox_reason(exc, secret=self._secret))
-            return
-        if response.status_code >= 400:
-            self._auth_ok = False
-            self._circuit_open = True
-            self.mark_fallback(reason_from_response(response, self._secret))
-            return
-        self._auth_ok = True
-        self._circuit_open = False
-        self.mark_live()
 
     def instrument_key(self, symbol: str) -> str:
         if symbol in self._instrument_cache:
             return self._instrument_cache[symbol]
+        if symbol in NIFTY_INSTRUMENT_KEYS:
+            return NIFTY_INSTRUMENT_KEYS[symbol]
         if symbol in NIFTY_50:
             return f"NSE_EQ|{SYMBOL_ALIASES.get(symbol, symbol)}"
         return symbol
@@ -473,12 +444,12 @@ class UpstoxMarketDataProvider(MarketDataProvider):
                 raise
 
     async def get_quotes(self, symbols: List[str]) -> Dict[str, Quote]:
-        if not self._prepared:
+        if not self._prepared or self._circuit_open:
             await self.prepare()
         if self._circuit_open:
             raise PermissionError(self.status_reason)
         quotes: Dict[str, Quote] = {}
-        keyed = [(symbol, self.instrument_key(symbol)) for symbol in symbols]
+        keyed = [(symbol, self.instrument_key(symbol)) for symbol in symbols if symbol != "CRUDEOIL" or "CRUDEOIL" in self._instrument_cache]
         for start in range(0, len(keyed), 40):
             chunk = keyed[start:start + 40]
             data = await self._get(
